@@ -15,6 +15,8 @@ pub enum Clip {
     Right,
     Both,
     Stretch,
+    /// 保留占位以对齐 assets/cat.rig 的枚举下标。
+    #[cfg_attr(not(test), allow(dead_code))]
     Roll,
     Spin,
     Purr,
@@ -59,11 +61,43 @@ impl Point {
     }
 }
 
+/// 与猫同屏绘制的轻量漫画道具，不参与骨骼求解和点击拦截。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Prop {
+    /// 在猫身前飞舞的蝴蝶，坐标为相对于猫原点的骨架单位。
+    Butterfly {
+        x: f32,
+        y: f32,
+        wing: f32,
+        alpha: f32,
+    },
+    /// 打喷嚏时从鼻尖喷出的气流线条，进度范围 0 到 1。
+    Sneeze { progress: f32 },
+    /// 连续转晕生气时浮在头顶的红色井字怒气符号，进度范围 0 到 1。
+    Anger { progress: f32 },
+    /// 盯着小鱼干馋到流口水的晶莹水滴与地上越积越大的水潭。
+    Drool {
+        phase: f32,
+        alpha: f32,
+        /// 地上口水潭的累计量，停留在输入框时持续增长，移开后清零。
+        puddle: f32,
+    },
+    /// 看到小黄瓜炸毛弓背时的抖动炸毛刺与惊吓线条。
+    Spook { phase: f32, alpha: f32 },
+}
+
 #[derive(Clone, Copy)]
 pub struct Pose {
     pub joints: [Point; 43],
     /// 末三项为螺旋眼角度（弧度）、特效周期进度和呼噜强度。
     pub face: [f32; 16],
+    /// 瞳孔相对放大程度，范围 (0, 1]。
+    /// 零表示保留动作原有的眼部轮廓，不绘制高光。
+    pub pupil: f32,
+    /// 为真时在抬起的爪底绘制粉色肉垫。
+    pub pads: bool,
+    /// 当前叠加的漫画道具（蝴蝶、喷嚏气流或怒气符号）。
+    pub prop: Option<Prop>,
     /// 躯干、耳朵、阴影和特效的绘制参数。
     pub shape: [f32; 12],
 }
@@ -101,6 +135,9 @@ pub struct Frame {
     /// 抬起、侧摆、向上弯、侧弯、波幅、相位和贴地程度。
     pub tail: [f32; 7],
     pub face: [f32; 16],
+    /// 运行时叠加的瞳孔相对大小，不属于骨架的 69 个通道。
+    /// 零表示未叠加眼部细节。
+    pub pupil: f32,
     pub shadow: [f32; 2],
     pub spinner: f32,
     pub loud: f32,
@@ -130,6 +167,7 @@ impl Frame {
             curl: a[38..42].try_into().unwrap(),
             tail: a[42..49].try_into().unwrap(),
             face: a[49..65].try_into().unwrap(),
+            pupil: 0.,
             shadow: [a[65], a[66]],
             spinner: a[67],
             loud: a[68],

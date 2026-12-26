@@ -175,6 +175,9 @@ impl Frame {
         Pose {
             joints,
             face: self.face,
+            pupil: self.pupil,
+            pads: false,
+            prop: None,
             shape: [
                 up,
                 length,

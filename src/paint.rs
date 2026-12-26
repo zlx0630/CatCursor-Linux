@@ -1,5 +1,5 @@
 //! 以屏幕空间胶囊体连接骨骼，按像素深度决定四肢、尾巴和头部的遮挡。
-use crate::rig::{COS, Point, Pose, SIN};
+use crate::rig::{COS, Point, Pose, Prop, SIN};
 use std::f32::consts::TAU;
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
@@ -34,6 +34,9 @@ fn smooth(t: f32, start: f32, end: f32) -> f32 {
 }
 
 pub struct Renderer {
+    /// 猫图层的整体不透明度，范围 0 到 1。
+    /// 仅在所有绘制完成后应用一次，避免重叠处变深。
+    pub opacity: f32,
     image: Pixmap,
     /// 距离和深度复用同一片小画布，静止时不创建新图层。
     pixels: Vec<Pixel>,
@@ -47,6 +50,7 @@ impl Renderer {
         let side = SIDE * dpr;
         Self {
             image: Pixmap::new(side, side).unwrap(),
+            opacity: 1.,
             pixels: vec![EMPTY; (side * side) as usize],
             scale: 1.,
             orange: false,
@@ -335,15 +339,19 @@ impl Renderer {
                 let mix = (0.5 - p.distance).clamp(0., 1.);
                 let dst = &mut data[4 * i..4 * i + 4];
                 let old = dst[3] as f32;
+                let out_a = (255. * alpha + old * (1. - alpha)).round().min(255.);
                 for (channel, shift) in [16, 8, 0].into_iter().enumerate() {
                     let a = ((WHITE >> shift) & 255) as f32;
                     let mut b = ((color >> shift) & 255) as f32;
                     if p.stripe > 0. {
                         b += (((STRIPE >> shift) & 255) as f32 - b) * p.stripe;
                     }
-                    dst[channel] = ((a + (b - a) * mix) * alpha) as u8;
+                    let src = (a + (b - a) * mix) * alpha;
+                    dst[channel] = (src + dst[channel] as f32 * (1. - alpha))
+                        .round()
+                        .min(out_a) as u8;
                 }
-                dst[3] = (255. * alpha + old * (1. - alpha)) as u8;
+                dst[3] = out_a as u8;
             }
         }
     }
@@ -379,6 +387,14 @@ impl Renderer {
             }
         }
         self.shadow(&j, pose, dpr);
+        if let Some(Prop::Drool {
+            phase,
+            alpha,
+            puddle,
+        }) = pose.prop
+        {
+            self.drool_puddle(&j, phase, alpha, puddle, dpr);
+        }
         // 2. 原版的躯干、腿和颈部均为二次曲线，控制点从导出的中点和膝关节还原。
         let up = pose.shape[0].clamp(0., 1.);
         let adjust = (28. / pose.shape[1].max(8.))
@@ -452,10 +468,16 @@ impl Renderer {
         if self.orange {
             self.bands(&j, spine, radii, up);
         }
+        if pose.pads {
+            self.paw_pads(&j, dpr);
+        }
 
         // 3. 五官随头部局部坐标转动，背向相机或被前景挡住时不可见。
-        self.face(&j, &pose.face, pose.shape[10]);
+        self.face(&j, &pose.face, pose.shape[10], pose.pupil);
         self.effects(&j, &pose.face, pose.face[14]);
+        if let Some(prop) = pose.prop {
+            self.prop(&j, prop, dpr);
+        }
         if pose.face[12] > 0.1 {
             self.meow(
                 j[4],
@@ -465,6 +487,13 @@ impl Renderer {
                 voice_time,
                 view,
             );
+        }
+        // 4. 只淡化猫和特效，指针和毛线球独立绘制，保留操作目标的对比度。
+        if self.opacity < 0.998 {
+            let alpha = (self.opacity * 256.).round() as u16;
+            for c in self.image.data_mut() {
+                *c = ((*c as u16 * alpha + 128) >> 8) as u8;
+            }
         }
         &self.image
     }
@@ -751,6 +780,461 @@ impl Renderer {
         }
     }
 
+    /// 计算口水起滴嘴角坐标与正下方落点地面纵坐标，保证水滴与水潭严格对齐。
+    fn drool_anchor(j: &[Point; 43], s: f32, dpr: f32) -> (Point, f32) {
+        let side = if j[7].2 >= 0. { 1. } else { -1. };
+        let mouth = j[4]
+            .along(j[7], side * 3.8)
+            .along(j[8], -7.0)
+            .along(j[9], 20.5);
+        let ground_y = (ORIGIN.1 as f32 * dpr + 8. * s).max(mouth.1 + 19. * s);
+        (mouth, ground_y)
+    }
+
+    /// 绘制地面层不断扩大的半透明口水潭与水滴落地涟漪，垫在猫爪下方避免盖住猫咪。
+    fn drool_puddle(&mut self, j: &[Point; 43], phase: f32, alpha: f32, puddle: f32, dpr: f32) {
+        if alpha < 0.02 || puddle < 0.005 {
+            return;
+        }
+        let s = self.scale;
+        let (mouth, ground_y) = Self::drool_anchor(j, s, dpr);
+        let (cx, cy) = (mouth.0, ground_y);
+        let canvas = self.image.width() as f32;
+        let max_rx = (cx.min(canvas - cx) - 4.0 * dpr).max(8.0 * s) / 1.08;
+        let max_ry = ((canvas - cy) - 4.0 * dpr).max(4.0 * s) / 0.85;
+        let cap_rx = max_rx.min(max_ry / 0.39);
+        let raw_rx = (4.5 + 30.0 * puddle.sqrt().min(1.0) + 28.0 * (puddle * 0.75).ln_1p()) * s;
+        let rx = raw_rx.min(cap_rx);
+        let ry = rx * 0.39;
+
+        let build_pool = |grow: f32| {
+            let mut pb = PathBuilder::new();
+            let (rx, ry) = (rx + grow, ry + grow * 0.45);
+            pb.push_oval(tiny_skia::Rect::from_ltrb(cx - rx, cy - ry, cx + rx, cy + ry).unwrap());
+            if puddle > 0.15 {
+                let lobe = smooth(puddle, 0.15, 0.45);
+                for (ox, oy, lx, ly) in [(-0.46, 0.14, 0.58, 0.56), (0.44, -0.10, 0.52, 0.52)] {
+                    let (lx, ly) = (rx * lx * lobe, ry * ly * lobe);
+                    let (mx, my) = (cx + ox * rx, cy + oy * ry);
+                    if let Some(rect) =
+                        tiny_skia::Rect::from_ltrb(mx - lx, my - ly, mx + lx, my + ly)
+                    {
+                        pb.push_oval(rect);
+                    }
+                }
+            }
+            if puddle > 1.2 {
+                let lobe2 = smooth(puddle, 1.2, 2.5);
+                let (lx, ly) = (rx * 0.46 * lobe2, ry * 0.46 * lobe2);
+                let (mx, my) = (cx + 0.08 * rx, cy + 0.24 * ry);
+                if let Some(rect) = tiny_skia::Rect::from_ltrb(mx - lx, my - ly, mx + lx, my + ly) {
+                    pb.push_oval(rect);
+                }
+            }
+            pb.finish()
+        };
+
+        let mut pnt = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
+        if let Some(rim) = build_pool(1.2 * s) {
+            pnt.set_color_rgba8(240, 250, 255, (alpha * 190.).round() as u8);
+            self.image
+                .fill_path(&rim, &pnt, FillRule::Winding, Transform::identity(), None);
+        }
+        if let Some(pool) = build_pool(0.) {
+            pnt.set_color_rgba8(154, 216, 255, (alpha * 165.).round() as u8);
+            self.image
+                .fill_path(&pool, &pnt, FillRule::Winding, Transform::identity(), None);
+        }
+        // 中央略深的水体核心，增强玻璃水洼的通透层次。
+        let (crx, cry) = ((rx * 0.68).max(1.2), (ry * 0.62).max(0.8));
+        if let Some(rect) = tiny_skia::Rect::from_ltrb(cx - crx, cy - cry, cx + crx, cy + cry) {
+            let mut core = PathBuilder::new();
+            core.push_oval(rect);
+            if let Some(path) = core.finish() {
+                pnt.set_color_rgba8(118, 198, 255, (alpha * 105.).round() as u8);
+                self.image
+                    .fill_path(&path, &pnt, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+        // 左上侧柔和反光。
+        let (hx, hy) = (cx - rx * 0.28, cy - ry * 0.22);
+        let (hrx, hry) = ((rx * 0.28).max(1.0), (ry * 0.22).max(0.6));
+        if let Some(rect) = tiny_skia::Rect::from_ltrb(hx - hrx, hy - hry, hx + hrx, hy + hry) {
+            let mut hi = PathBuilder::new();
+            hi.push_oval(rect);
+            if let Some(path) = hi.finish() {
+                pnt.set_color_rgba8(255, 255, 255, (alpha * 185.).round() as u8);
+                self.image
+                    .fill_path(&path, &pnt, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+        // 每滴口水撞击水面时泛开一圈细椭圆涟漪。
+        let rip = (phase + 0.14).rem_euclid(1.0);
+        if rip < 0.32 {
+            let t = rip / 0.32;
+            let r_x = (2.5 + (8.0 + 0.14 * (rx / s)) * t) * s;
+            let r_y = r_x * 0.40;
+            if let Some(rect) = tiny_skia::Rect::from_ltrb(cx - r_x, cy - r_y, cx + r_x, cy + r_y) {
+                let mut ring = PathBuilder::new();
+                ring.push_oval(rect);
+                if let Some(path) = ring.finish() {
+                    pnt.set_color_rgba8(255, 255, 255, (alpha * (1. - t) * 210.).round() as u8);
+                    let stroke = Stroke {
+                        width: (1.25 * s).max(0.7),
+                        ..Stroke::default()
+                    };
+                    self.image
+                        .stroke_path(&path, &pnt, &stroke, Transform::identity(), None);
+                }
+            }
+        }
+    }
+
+    /// 爪子抬离地面时在前景爪底绘制粉色主肉垫与三颗小肉球。
+    /// @param j 画布像素空间下的 43 个关节
+    /// @param dpr 屏幕像素倍率
+    fn paw_pads(&mut self, j: &[Point; 43], dpr: f32) {
+        let s = self.scale;
+        let ground = ORIGIN.1 as f32 * dpr;
+        let n = self.image.width() as usize;
+        let color = if self.orange { 0xf6b0bc } else { 0xf4a4b4 };
+        for leg in 0..4 {
+            let k = 10 + leg * 5;
+            let paw = j[k + 3];
+            let toe = j[k + 4];
+            let h = ((paw.2 * SIN - (paw.1 - ground) * COS) / s).max(0.);
+            if h <= 4.5 {
+                continue;
+            }
+            let (px, py) = (paw.0 as usize, paw.1 as usize);
+            if px >= n || py >= n {
+                continue;
+            }
+            let pixel = self.pixels[py * n + px];
+            if !(pixel.part == leg as u8 + 1
+                || (pixel.distance < 0. && pixel.depth <= paw.2 + 2.5 * s))
+            {
+                continue;
+            }
+            let alpha = smooth(h, 4.5, 11.0);
+            let (dx, dy) = (toe.0 - paw.0, toe.1 - paw.1);
+            let len = dx.hypot(dy).max(1e-4);
+            let (ux, uy) = (dx / len, dy / len);
+            let (vx, vy) = (-uy, ux);
+            let mut path = PathBuilder::new();
+            path.push_circle(paw.0, paw.1, (2.2 * s).max(1.0));
+            for (fwd, side) in [(2.6, -2.1), (3.2, 0.0), (2.6, 2.1)] {
+                path.push_circle(
+                    paw.0 + (ux * fwd + vx * side) * s,
+                    paw.1 + (uy * fwd + vy * side) * s,
+                    (0.95 * s).max(0.6),
+                );
+            }
+            self.fill(path, color, alpha);
+        }
+    }
+
+    /// 绘制蝴蝶、喷嚏气流与怒气井字符号等漫画道具。
+    /// @param j 画布像素空间下的 43 个关节
+    /// @param prop 待绘制的道具状态
+    /// @param dpr 屏幕像素倍率
+    fn prop(&mut self, j: &[Point; 43], prop: Prop, dpr: f32) {
+        let s = self.scale;
+        let head = j[4];
+        match prop {
+            Prop::Butterfly { x, y, wing, alpha } => {
+                if alpha < 0.02 {
+                    return;
+                }
+                let cx = ORIGIN.0 as f32 * dpr + x * s;
+                let cy = ORIGIN.1 as f32 * dpr + y * s;
+                let flap = (0.3 + 0.7 * wing.sin().abs()) * s;
+                for side in [-1., 1.] {
+                    let mut w = PathBuilder::new();
+                    w.move_to(cx, cy);
+                    w.cubic_to(
+                        cx + side * 8. * flap,
+                        cy - 7.5 * s,
+                        cx + side * 9.5 * flap,
+                        cy + 1.5 * s,
+                        cx,
+                        cy + 1.8 * s,
+                    );
+                    w.cubic_to(
+                        cx + side * 5.8 * flap,
+                        cy + 6.5 * s,
+                        cx + side * 2.5 * flap,
+                        cy + 6.0 * s,
+                        cx,
+                        cy + 1.8 * s,
+                    );
+                    w.close();
+                    if let Some(path) = w.finish() {
+                        let mut halo = Paint {
+                            anti_alias: true,
+                            ..Paint::default()
+                        };
+                        halo.set_color_rgba8(246, 246, 243, (alpha * 0.92 * 255.).round() as u8);
+                        let stroke = Stroke {
+                            width: (2.4 * s).max(1.2),
+                            line_join: LineJoin::Round,
+                            ..Stroke::default()
+                        };
+                        self.image
+                            .stroke_path(&path, &halo, &stroke, Transform::identity(), None);
+                        let color = if side < 0. { 0xffd24c } else { 0x62c8f5 };
+                        let mut fill_pnt = Paint {
+                            anti_alias: true,
+                            ..Paint::default()
+                        };
+                        fill_pnt.set_color_rgba8(
+                            (color >> 16) as u8,
+                            (color >> 8) as u8,
+                            color as u8,
+                            (alpha * 255.).round() as u8,
+                        );
+                        self.image.fill_path(
+                            &path,
+                            &fill_pnt,
+                            FillRule::Winding,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                }
+                self.stroke(
+                    &[Point(cx, cy - 3. * s, 0.), Point(cx, cy + 4.5 * s, 0.)],
+                    WHITE,
+                    (2.8 * s).max(1.6),
+                    false,
+                    alpha * 0.92,
+                );
+                self.stroke(
+                    &[Point(cx, cy - 3. * s, 0.), Point(cx, cy + 4.5 * s, 0.)],
+                    0x262626,
+                    (1.5 * s).max(1.0),
+                    false,
+                    alpha,
+                );
+                for side in [-1., 1.] {
+                    self.stroke(
+                        &[
+                            Point(cx, cy - 2.6 * s, 0.),
+                            Point(cx + side * 2.6 * s, cy - 6.2 * s, 0.),
+                        ],
+                        0x262626,
+                        (0.9 * s).max(0.7),
+                        false,
+                        alpha,
+                    );
+                }
+            }
+            Prop::Sneeze { progress } => {
+                let p = progress.clamp(0., 1.);
+                let alpha = (1. - p) * smooth(p, 0., 0.12);
+                if alpha < 0.02 {
+                    return;
+                }
+                let nose = head.along(j[9], 22.);
+                let dir_x = (j[9].0 / s.max(0.01)).clamp(-1., 1.);
+                let side = if dir_x.abs() < 0.2 {
+                    1.
+                } else {
+                    dir_x.signum()
+                };
+                for i in [-1_f32, 0., 1.] {
+                    let reach = (6. + 22. * p) * s;
+                    let spread = i * (5. + 10. * p) * s;
+                    let start = Point(nose.0 + side * 4. * s, nose.1 + i * 2. * s, 0.);
+                    let end = Point(nose.0 + side * reach, nose.1 + spread, 0.);
+                    self.stroke(&[start, end], WHITE, (3.2 * s).max(1.6), false, alpha);
+                    self.stroke(&[start, end], 0x80c8ff, (1.5 * s).max(0.9), false, alpha);
+                }
+            }
+            Prop::Anger { progress } => {
+                let p = progress.clamp(0., 1.);
+                let alpha = smooth(p, 0., 0.08) * (1. - smooth(p, 0.85, 1.));
+                if alpha < 0.02 {
+                    return;
+                }
+                let pulse = 1. + 0.18 * (TAU * 4. * p).sin();
+                let r = 6.5 * s * pulse;
+                let cx = head.0 + 21. * s;
+                let cy = head.1 - 24. * s;
+                for (color, width) in [(WHITE, 4.0 * s), (0xe83b3b, 2.0 * s)] {
+                    for (sx, sy) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)] {
+                        self.stroke(
+                            &[
+                                Point(cx + sx * r * 0.95, cy + sy * r * 0.25, 0.),
+                                Point(cx + sx * r * 0.35, cy + sy * r * 0.35, 0.),
+                                Point(cx + sx * r * 0.25, cy + sy * r * 0.95, 0.),
+                            ],
+                            color,
+                            width.max(1.0),
+                            false,
+                            alpha,
+                        );
+                    }
+                }
+            }
+            Prop::Drool { phase, alpha, .. } => {
+                // 转身背对时淡出口水丝与水珠，避免口水穿出后脑勺。
+                let mouth_facing = smooth(j[9].2 / s.max(0.01), -0.15, 0.18);
+                let alpha = alpha * mouth_facing;
+                if alpha < 0.02 {
+                    return;
+                }
+                // 锚定在朝向观察者一侧的嘴角下方，随周期完成“冒珠 -> 拉丝 -> 坠落进水潭”。
+                let (mouth, ground_y) = Self::drool_anchor(j, s, dpr);
+                let p = phase.rem_euclid(1.);
+                let hang_y = mouth.1 + 9.5 * s;
+                let (drop_y, r, drop_alpha) = if p < 0.60 {
+                    let grow = smooth(p, 0., 0.56);
+                    let hang = smooth(p, 0., 0.60);
+                    (
+                        mouth.1 + (2.0 + 7.5 * hang) * s,
+                        (1.2 + 1.6 * grow) * s,
+                        alpha,
+                    )
+                } else if p < 0.86 {
+                    let fall = (p - 0.60) / 0.26;
+                    (
+                        hang_y + (ground_y - hang_y) * fall * fall,
+                        (2.5 - 0.35 * fall) * s,
+                        alpha,
+                    )
+                } else {
+                    (ground_y, 0., 0.)
+                };
+                if p < 0.60 {
+                    let strand_w = (1.6 * (1. - 0.5 * (p / 0.60)) * s).max(0.9);
+                    self.stroke(
+                        &[mouth, Point(mouth.0, drop_y - r * 0.4, 0.)],
+                        WHITE,
+                        strand_w + 1.4 * s,
+                        false,
+                        drop_alpha,
+                    );
+                    self.stroke(
+                        &[mouth, Point(mouth.0, drop_y - r * 0.4, 0.)],
+                        0x9ad8ff,
+                        strand_w,
+                        false,
+                        drop_alpha,
+                    );
+                } else {
+                    // 滴落后嘴角留一颗微小余珠，衔接下一轮。
+                    let mut pnt = Paint {
+                        anti_alias: true,
+                        ..Paint::default()
+                    };
+                    pnt.set_color_rgba8(154, 216, 255, (alpha * 220.).round() as u8);
+                    if let Some(bead) =
+                        PathBuilder::from_circle(mouth.0, mouth.1 + 1.2 * s, 1.3 * s)
+                    {
+                        self.image.fill_path(
+                            &bead,
+                            &pnt,
+                            FillRule::Winding,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                }
+                if drop_alpha > 0.03 && r > 0.1 {
+                    let mut pnt = Paint {
+                        anti_alias: true,
+                        ..Paint::default()
+                    };
+                    // 坠落阶段拉长成竖椭圆水滴，悬挂阶段保持圆润珠形。
+                    let (rx, ry) = if p >= 0.60 {
+                        (r * 0.85, r * 1.28)
+                    } else {
+                        (r, r)
+                    };
+                    let drop_path = |grow: f32| {
+                        tiny_skia::Rect::from_ltrb(
+                            mouth.0 - (rx + grow),
+                            drop_y - (ry + grow),
+                            mouth.0 + (rx + grow),
+                            drop_y + (ry + grow),
+                        )
+                        .and_then(|rect| {
+                            let mut pb = PathBuilder::new();
+                            pb.push_oval(rect);
+                            pb.finish()
+                        })
+                    };
+                    if let Some(halo) = drop_path(1.0 * s) {
+                        pnt.set_color_rgba8(246, 246, 243, (drop_alpha * 255.).round() as u8);
+                        self.image.fill_path(
+                            &halo,
+                            &pnt,
+                            FillRule::Winding,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                    if let Some(drop) = drop_path(0.) {
+                        pnt.set_color_rgba8(154, 216, 255, (drop_alpha * 255.).round() as u8);
+                        self.image.fill_path(
+                            &drop,
+                            &pnt,
+                            FillRule::Winding,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                    if let Some(glint) = PathBuilder::from_circle(
+                        mouth.0 - rx * 0.28,
+                        drop_y - ry * 0.28,
+                        (rx * 0.32).max(0.6),
+                    ) {
+                        pnt.set_color_rgba8(255, 255, 255, (drop_alpha * 240.).round() as u8);
+                        self.image.fill_path(
+                            &glint,
+                            &pnt,
+                            FillRule::Winding,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                }
+            }
+            Prop::Spook { phase, alpha } => {
+                if alpha < 0.02 {
+                    return;
+                }
+                // 沿弓起的脊背绘制五簇高速微颤的炸毛刺，头侧加两道惊吓短线。
+                let jitter = (phase * 28.).sin();
+                let anchors = [j[1], j[1].mix(j[2], 0.5), j[2], j[2].mix(j[3], 0.5), j[3]];
+                for (i, anchor) in anchors.into_iter().enumerate() {
+                    let spread = (i as f32 - 2.) * 0.22;
+                    let len = (10. + 4. * (i % 2) as f32 + 2.2 * (jitter + i as f32).sin()) * s;
+                    let base = Point(anchor.0, anchor.1 - 12. * s, 0.);
+                    let tip = Point(base.0 + spread * len * 1.4, base.1 - len, 0.);
+                    self.stroke(&[base, tip], WHITE, (3.2 * s).max(1.6), false, alpha);
+                    self.stroke(&[base, tip], 0x262626, (1.5 * s).max(0.9), false, alpha);
+                }
+                let spark_x = head.0 + (if j[7].2 >= 0. { 20. } else { -20. }) * s;
+                let spark_y = head.1 - 24. * s;
+                for (dx, dy) in [(-0.7, -0.7), (0.8, -0.45)] {
+                    let p0 = Point(spark_x + dx * 3. * s, spark_y + dy * 3. * s, 0.);
+                    let p1 = Point(
+                        spark_x + dx * (10. + 1.8 * jitter) * s,
+                        spark_y + dy * (10. + 1.8 * jitter) * s,
+                        0.,
+                    );
+                    self.stroke(&[p0, p1], WHITE, (3.0 * s).max(1.5), false, alpha);
+                    self.stroke(&[p0, p1], 0xffd24c, (1.4 * s).max(0.8), false, alpha);
+                }
+            }
+        }
+    }
+
     /// 星星和爱心共用固定宽度白边，填色和描边同步淡出。
     fn sticker(&mut self, path: &Path, transform: Transform, size: f32, opacity: f32) {
         let alpha = (opacity * 255.).round() as u8;
@@ -871,25 +1355,6 @@ impl Renderer {
     }
 }
 
-/// 黑色指针保留细白边以适应深色桌面，圆心与点击位置重合。
-/// @param dpr 屏幕像素倍率
-/// @return 以逻辑坐标 (24, 24) 为中心的透明图层
-pub fn laser(dpr: u32) -> Pixmap {
-    let mut image = Pixmap::new(48 * dpr, 48 * dpr).unwrap();
-    let mut paint = Paint::default();
-    for (r, color) in [(4.75, 255), (3.5, 0)] {
-        paint.set_color_rgba8(color, color, color, 255);
-        image.fill_path(
-            &PathBuilder::from_circle(24., 24., r).unwrap(),
-            &paint,
-            FillRule::Winding,
-            Transform::from_scale(dpr as f32, dpr as f32),
-            None,
-        );
-    }
-    image
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -950,6 +1415,131 @@ mod tests {
                 }
                 assert!(count > 500, "{clip:?} {orange}");
             }
+        }
+    }
+
+    #[test]
+    fn opacity_scales_premultiplied_pixels_and_pupil_adds_highlight() {
+        let mut renderer = Renderer::new(1);
+        let mut pose = Clip::Idle.sample(0.2).project(0.);
+        renderer.opacity = 1.;
+        let opaque = renderer
+            .draw(&pose, 1.16, false, 0., (400., 400., 800.))
+            .clone();
+        renderer.opacity = 0.5;
+        let dimmed = renderer.draw(&pose, 1.16, false, 0., (400., 400., 800.));
+        let max_alpha = dimmed.pixels().iter().map(|p| p.alpha()).max().unwrap();
+        assert!(max_alpha > 0 && max_alpha <= 128, "max_alpha={max_alpha}");
+        for (a, b) in opaque.pixels().iter().zip(dimmed.pixels()) {
+            assert!(b.red() <= b.alpha() && b.green() <= b.alpha() && b.blue() <= b.alpha());
+            if a.alpha() == 255 {
+                assert!((b.alpha() as i32 - 128).abs() <= 1);
+            }
+        }
+
+        renderer.opacity = 1.;
+        pose.pupil = 1.;
+        let highlighted = renderer.draw(&pose, 1.16, false, 0., (400., 400., 800.));
+        assert_ne!(opaque.data(), highlighted.data());
+    }
+
+    #[test]
+    fn paw_pads_and_props_render_inside_canvas() {
+        let mut renderer = Renderer::new(1);
+        for (clip, phase, yaw) in [(Clip::Left, 0.18, -0.6), (Clip::Stretch, 0.35, -0.6)] {
+            let mut pose = clip.sample(phase).project(yaw);
+            let without = renderer
+                .draw(&pose, 1.16, false, 0., (400., 400., 800.))
+                .clone();
+            pose.pads = true;
+            let with = renderer.draw(&pose, 1.16, false, 0., (400., 400., 800.));
+            assert!(without.data() != with.data(), "{clip:?}");
+            let pink = with
+                .pixels()
+                .iter()
+                .filter(|p| {
+                    p.alpha() > 180
+                        && p.red() > 200
+                        && p.blue() > 140
+                        && p.red() > p.green().saturating_add(30)
+                })
+                .count();
+            assert!(pink > 0, "expected visible pink paw pad pixels on {clip:?}");
+        }
+
+        for prop in [
+            Prop::Butterfly {
+                x: 20.,
+                y: -60.,
+                wing: 1.2,
+                alpha: 1.,
+            },
+            Prop::Sneeze { progress: 0.4 },
+            Prop::Anger { progress: 0.3 },
+            Prop::Drool {
+                phase: 0.45,
+                alpha: 1.,
+                puddle: 0.5,
+            },
+            Prop::Spook {
+                phase: 0.3,
+                alpha: 1.,
+            },
+        ] {
+            let mut p = Clip::Idle.sample(0.1).project(0.);
+            p.prop = Some(prop);
+            let before = renderer
+                .draw(
+                    &Clip::Idle.sample(0.1).project(0.),
+                    1.16,
+                    false,
+                    0.,
+                    (400., 400., 800.),
+                )
+                .clone();
+            let after = renderer.draw(&p, 1.16, false, 0., (400., 400., 800.));
+            assert_ne!(before.data(), after.data(), "{prop:?}");
+        }
+
+        // 口水潭应随 puddle 增大明显覆盖更多浅蓝像素，且始终在 256×256 画布内。
+        let blue_count = |r: &mut Renderer, puddle: f32| {
+            let mut p = Clip::Idle.sample(0.1).project(0.);
+            p.prop = Some(Prop::Drool {
+                phase: 0.9,
+                alpha: 1.,
+                puddle,
+            });
+            let img = r.draw(&p, 1.16, false, 0., (400., 400., 800.));
+            let mut count = 0usize;
+            for (i, px) in img.pixels().iter().enumerate() {
+                if px.alpha() == 0 {
+                    continue;
+                }
+                let (x, y) = (i % SIDE as usize, i / SIDE as usize);
+                assert!((1..255).contains(&x) && (1..255).contains(&y));
+                if px.blue() > px.red().saturating_add(40) && px.alpha() > 80 {
+                    count += 1;
+                }
+            }
+            count
+        };
+        let small = blue_count(&mut renderer, 0.15);
+        let large = blue_count(&mut renderer, 0.9);
+        assert!(
+            large > small * 2,
+            "larger puddle should render more water pixels: small={small} large={large}"
+        );
+
+        // 校验白边叠加在口水潭上方时保持合法预乘像素，避免暗边伪影。
+        let mut p = Clip::Idle.sample(0.1).project(0.);
+        p.prop = Some(Prop::Drool {
+            phase: 0.9,
+            alpha: 1.,
+            puddle: 1.5,
+        });
+        let img = renderer.draw(&p, 1.16, false, 0., (400., 400., 800.));
+        for px in img.pixels() {
+            assert!(px.red() <= px.alpha() && px.green() <= px.alpha() && px.blue() <= px.alpha());
         }
     }
 }

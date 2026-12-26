@@ -237,16 +237,6 @@ impl Chase {
         })
     }
 
-    /// 慢速翻滚时侧向展示，滚动中若指针移动则恢复追赶。
-    pub fn face_roll(&mut self) {
-        self.facing = if !self.dashing() && self.speed < 20. {
-            let sign = if self.yaw.sin() > 0. { 1. } else { -1. };
-            Some((sign * 65f64.to_radians(), 260.))
-        } else {
-            None
-        };
-    }
-
     /// 喵叫前半段若背对观察者，向可见的一侧转头和转身。
     pub fn face_meow(&mut self, width: f32, height: f32) {
         if self.yaw.cos() < 0.45 && self.facing.is_none() && self.dash.is_none() {

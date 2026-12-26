@@ -45,12 +45,24 @@ impl Renderer {
     }
 
     /// 限制表情在头部可见范围，保留横向转头时瞳孔和眼皮的透视。
-    pub(super) fn face(&mut self, j: &[Point; 43], f: &[f32; 16], spinner: f32) {
+    /// @param j 画布上的关节和头部坐标轴
+    /// @param f 骨架表情通道
+    /// @param spinner 等待指示器的周期相位
+    /// @param pupil 瞳孔相对放大程度，零时使用原始轮廓
+    pub(super) fn face(&mut self, j: &[Point; 43], f: &[f32; 16], spinner: f32, pupil: f32) {
+        // 1. 眼皮闭合、眯眼或转晕时，让原动作接管眼睛。
         let s = self.scale;
         if self.orange {
             self.markings(j, f[11]);
         }
         let (open, happy, dizzy) = (f[0].clamp(0., 1.25), f[1].clamp(0., 1.), f[2]);
+        let light = if pupil > 0. && dizzy < 0.05 {
+            smooth(open, 0.55, 0.9) * (1. - smooth(happy, 0., 0.35))
+        } else {
+            0.
+        };
+        // 2. 虹膜向内增厚时缩小瞳孔，保持眼睛外缘不变。
+        let iris = (1. - pupil) * light * 1.45;
         for sign in [1., -1.] {
             let at = decal(
                 j,
@@ -100,7 +112,7 @@ impl Renderer {
                     (r * u * sign, r * v)
                 } else {
                     let (v, u) = (TAU * i as f32 / 26.).sin_cos();
-                    let r = 5.6 * (1. - 0.5 * dizzy);
+                    let r = 5.6 * (1. - 0.5 * dizzy) - iris * 0.5;
                     (
                         u * r * (1. + 0.04 * happy.max(1. - open)),
                         offset + r * v * if v > 0. { upper - slant * u } else { -lower },
@@ -116,7 +128,7 @@ impl Renderer {
             if len < 2 {
                 continue;
             }
-            let width = 1.5 * s * if dizzy > 0.5 { 0.92 } else { 1. + 0.12 * happy };
+            let width = (1.5 + iris) * s * if dizzy > 0.5 { 0.92 } else { 1. + 0.12 * happy };
             let weight = 0.45 + 0.55 * (total * 1.15 / len as f32).min(1.);
             self.stroke(
                 &pts[..len],
@@ -125,6 +137,27 @@ impl Renderer {
                 dizzy <= 0.5,
                 alpha,
             );
+            // 3. 高光跟随瞳孔的曲面投影，小尺寸下保证至少 1px 可见。
+            if light > 0. {
+                let (p, facing) = at(-1.5, 1.5);
+                if facing > 0.25 && self.visible(p) {
+                    let mut spot = PathBuilder::new();
+                    spot.push_circle(p.0, p.1, (2.0 * s).max(1.05));
+                    self.fill(spot, 0xffffff, alpha * light * smooth(facing, 0.25, 0.57));
+                }
+                if pupil > 0.45 {
+                    let (q, q_facing) = at(1.6, -1.3);
+                    if q_facing > 0.25 && self.visible(q) {
+                        let mut glint = PathBuilder::new();
+                        glint.push_circle(q.0, q.1, (0.9 * s).max(0.55));
+                        self.fill(
+                            glint,
+                            0xffffff,
+                            alpha * light * 0.75 * smooth(q_facing, 0.25, 0.57),
+                        );
+                    }
+                }
+            }
         }
         if f[10] > 0.03 {
             self.mouth(j, f[10].min(1.15));

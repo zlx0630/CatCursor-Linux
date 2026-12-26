@@ -10,15 +10,19 @@ if [[ -z "$ver" ]]; then
     echo "cannot detect KWin version (kwin_wayland --version)" >&2
     exit 1
 fi
-cache="${KWIN_SRC_CACHE:-$HOME/.cache/catcursor-kwin-effect}"
-src="$cache/kwin-$ver"
-if [[ ! -f "$src/src/effect/effect.h" ]]; then
-    mkdir -p "$cache"
-    echo "downloading KWin $ver source for headers..."
-    curl -fsSL "https://download.kde.org/stable/plasma/$ver/kwin-$ver.tar.xz" -o "$cache/kwin-$ver.tar.xz"
-    tar -xf "$cache/kwin-$ver.tar.xz" -C "$cache"
+if [[ -f /usr/include/kwin/effect/effect.h ]]; then
+    src="/usr/include/kwin"
+else
+    cache="${KWIN_SRC_CACHE:-$HOME/.cache/catcursor-kwin-effect}"
+    src="$cache/kwin-$ver"
+    if [[ ! -f "$src/src/effect/effect.h" ]]; then
+        mkdir -p "$cache"
+        echo "downloading KWin $ver source for headers..."
+        curl -fsSL "https://download.kde.org/stable/plasma/$ver/kwin-$ver.tar.xz" -o "$cache/kwin-$ver.tar.xz"
+        tar -xf "$cache/kwin-$ver.tar.xz" -C "$cache"
+    fi
 fi
 
 cmake -S "$here" -B "$here/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DKWIN_SRC="$src"
 ninja -C "$here/build"
-echo "built: $here/build/kwin_effect_catcursor_hide.so"
+echo "built: $here/build/kwin_effect_catcursor.so"

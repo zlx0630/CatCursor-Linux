@@ -37,11 +37,13 @@ public:
 private:
     void poll();
     void sendPos(const QPointF &pos);
+    void sendShape(const QString &shape);
 
     QString m_flagPath;
     QTimer m_timer;
     bool m_hidden = false;
     QPointF m_lastSentPos = QPointF(-1e9, -1e9);
+    QString m_lastSentShape;
     qint64 m_lastSendMs = 0;
 };
 

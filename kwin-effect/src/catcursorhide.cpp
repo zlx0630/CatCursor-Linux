@@ -2,6 +2,7 @@
 #include "catcursorhide.h"
 
 #include "cursor.h"
+#include "cursorsource.h"
 #include "effect/effecthandler.h"
 
 #include <QDateTime>
@@ -22,6 +23,20 @@ static constexpr qint64 kFreshMs = 2000;
 // initial pointer position without waiting for the first mouse move.
 static constexpr qint64 kPosHeartbeatMs = 500;
 
+static QString cursorShapeName(Cursor *mouse)
+{
+    if (!mouse) {
+        return QStringLiteral("default");
+    }
+    if (const auto *shapeSource = qobject_cast<const ShapeCursorSource *>(mouse->source())) {
+        const QByteArray name = shapeSource->shape();
+        if (!name.isEmpty()) {
+            return QString::fromLatin1(name);
+        }
+    }
+    return QStringLiteral("default");
+}
+
 CatCursorHideEffect::CatCursorHideEffect()
 {
     m_flagPath = qEnvironmentVariable("XDG_RUNTIME_DIR", QDir::tempPath())
@@ -32,13 +47,20 @@ CatCursorHideEffect::CatCursorHideEffect()
     poll();
 
     Cursor *mouse = Cursors::self()->mouse();
-    qCInfo(lcCatCursorHide) << "effect loaded (cursor hide + pointer position stream)";
+    qCInfo(lcCatCursorHide) << "effect loaded (cursor hide + pointer position/shape stream)";
     if (mouse) {
         // Event-driven position stream: fires the moment KWin moves the cursor.
         connect(mouse, &Cursor::posChanged, this, [this](const QPointF &pos) {
             sendPos(pos);
         });
+        connect(mouse, &Cursor::cursorChanged, this, [this, mouse]() {
+            const QString shape = cursorShapeName(mouse);
+            if (shape != m_lastSentShape) {
+                sendShape(shape);
+            }
+        });
         sendPos(mouse->pos());
+        sendShape(cursorShapeName(mouse));
     }
 }
 
@@ -77,6 +99,16 @@ void CatCursorHideEffect::sendPos(const QPointF &pos)
     }
 }
 
+void CatCursorHideEffect::sendShape(const QString &shape)
+{
+    m_lastSentShape = shape;
+    QDBusMessage sig = QDBusMessage::createSignal(QStringLiteral("/catcursor"),
+                                                  QStringLiteral("org.catcursor.PointerBridge"),
+                                                  QStringLiteral("Shape"));
+    sig << shape;
+    QDBusConnection::sessionBus().send(sig);
+}
+
 void CatCursorHideEffect::poll()
 {
     const QFileInfo info(m_flagPath);
@@ -96,9 +128,14 @@ void CatCursorHideEffect::poll()
 
     if (Cursor *mouse = Cursors::self()->mouse()) {
         const QPointF p = mouse->pos();
+        const QString shape = cursorShapeName(mouse);
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        if (p != m_lastSentPos || now - m_lastSendMs >= kPosHeartbeatMs) {
+        const bool heartbeat = now - m_lastSendMs >= kPosHeartbeatMs;
+        if (p != m_lastSentPos || heartbeat) {
             sendPos(p);
+        }
+        if (shape != m_lastSentShape || heartbeat) {
+            sendShape(shape);
         }
     }
 }

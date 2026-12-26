@@ -1,17 +1,25 @@
 //! CatCursor 桌面主循环：输入按序处理，动画按屏幕刷新率调度。
 mod chase;
+mod cursor;
+mod details;
 mod display;
+mod easter;
 mod gait;
 mod gesture;
+mod hunt;
 mod input;
+mod interact;
 mod layers;
 mod motion;
 mod paint;
+mod pet;
+mod rest;
 mod rig;
 mod tray;
 mod yarn;
 
 use anyhow::{Context, Result};
+use cursor::{Cursor, CursorShape};
 use display::{Display, Layer, Screen};
 use motion::Cat;
 use rig::Clip;
@@ -38,6 +46,7 @@ enum Event {
     Middle,
     Wheel(i32, i32),
     Volume,
+    Shape(CursorShape),
     Configure(Settings),
     Quit,
 }
@@ -81,16 +90,36 @@ impl Sender {
     }
 }
 
+/// 松手后主动追球的状态，保留真实指针用于判断取消和回拍方向。
+struct Fetch {
+    /// 松手后的基准指针位置，单位为本屏逻辑像素。
+    /// 宽限期内随甩动惯性更新，之后超出阈值则取消追球。
+    origin: (f64, f64),
+    /// 本次追球开始的单调时刻。
+    started: Instant,
+    /// 待生效的拍球动作：触发时刻、地面速度冲量、拍球后球寿命（秒）。
+    pending_bat: Option<(Instant, [f64; 2], f64)>,
+    /// 本次追球已经完成的拍球次数。
+    bats: u8,
+    /// 下一次允许起爪拍球的最早时刻。
+    cooldown_until: Instant,
+    /// 结束追球并交回真实指针追踪的时刻。
+    finish_at: Option<Instant>,
+}
+
 struct Scene {
     screen: Screen,
     cat: Cat,
     renderer: paint::Renderer,
-    dot: tiny_skia::Pixmap,
+    cursor: Cursor,
+    cursor_dirty: bool,
     pointer: (f64, f64),
     laser_pos: Option<(i32, i32)>,
     origin: Option<(f64, f64)>,
     held: bool,
     yarn: Option<Yarn>,
+    /// 追逐松手后毛线球的状态，独立于拖拽。
+    fetch: Option<Fetch>,
     /// 手势采样与追赶积分共用的单调时钟起点。
     start: Instant,
     last: Instant,
@@ -99,35 +128,164 @@ struct Scene {
 
 impl Scene {
     /// 每次只持有当前屏幕的画布。切屏时释放旧图层，避免黑点留在旧屏。
-    fn new(s: Screen, p: (f64, f64), scale: f64, now: Instant) -> Self {
+    /// @param s 当前屏幕几何与缩放信息
+    /// @param p 当前屏幕内逻辑坐标
+    /// @param scale 猫的缩放比例
+    /// @param behaviors 初始启用的五项行为开关
+    /// @param now 创建场景的单调时刻
+    /// @return 初始化后的场景状态
+    fn new(
+        s: Screen,
+        p: (f64, f64),
+        scale: f64,
+        behaviors: motion::Behaviors,
+        now: Instant,
+    ) -> Self {
+        let mut cat = Cat::new(p.0 as f32, p.1 as f32, scale as f32);
+        cat.behaviors = behaviors;
         Self {
             screen: s,
-            cat: Cat::new(p.0 as f32, p.1 as f32, scale as f32),
+            cat,
             renderer: paint::Renderer::new(s.scale),
-            dot: paint::laser(s.scale),
+            cursor: Cursor::new(s.scale),
+            cursor_dirty: true,
             pointer: p,
             laser_pos: None,
             origin: None,
             held: false,
             yarn: None,
+            fetch: None,
             start: now,
             last: now,
             next: now,
         }
     }
 
+    /// 结束当前追球并把控制权还给真实指针。
+    /// @param now 当前单调时刻
+    /// @param fade_ball 为真时将毛线球寿命缩短至最多 0.5 秒平滑淡出
+    fn cancel_fetch(&mut self, now: Instant, fade_ball: bool) {
+        self.fetch = None;
+        self.cat
+            .end_fetch(now.saturating_duration_since(self.start).as_secs_f64());
+        if fade_ball && let Some(ball) = &mut self.yarn {
+            ball.fade(now);
+        }
+    }
+
+    /// 推进追球、靠近拍球及自动收尾，不影响真实黑点指针的位置。
+    /// @param scale 当前猫咪缩放比例
+    /// @param now 当前单调时刻
+    fn step_fetch(&mut self, scale: f64, now: Instant) {
+        if self.fetch.is_none() {
+            return;
+        }
+        // 1. 开关关闭、转晕或毛线球已消失时立即退出追球。
+        if !self.cat.behaviors.fetch || self.cat.clip == Clip::Spin || self.yarn.is_none() {
+            self.cancel_fetch(now, true);
+            return;
+        }
+        let elapsed = now
+            .saturating_duration_since(self.fetch.as_ref().unwrap().started)
+            .as_secs_f64();
+        if self
+            .fetch
+            .as_ref()
+            .unwrap()
+            .finish_at
+            .is_some_and(|t| now >= t)
+            || elapsed >= 4.2
+        {
+            self.cancel_fetch(now, false);
+            return;
+        }
+
+        // 2. 先兑现到点的挥爪拍击，再更新猫对毛线球当前位置的追赶。
+        let (bx, by) = self.yarn.as_ref().unwrap().center();
+        if let Some((hit_at, vel, life)) = self.fetch.as_ref().unwrap().pending_bat
+            && now >= hit_at
+        {
+            let ball = self.yarn.as_mut().unwrap();
+            ball.bat(vel[0], vel[1], now, life);
+            let fetch = self.fetch.as_mut().unwrap();
+            fetch.pending_bat = None;
+            fetch.bats += 1;
+            fetch.cooldown_until = now + Duration::from_millis(450);
+            if fetch.bats >= 2 {
+                fetch.finish_at = Some(now + Duration::from_millis(380));
+            }
+        }
+        self.cat.chase_ball(
+            bx as f32,
+            by as f32,
+            now.saturating_duration_since(self.start).as_secs_f64(),
+        );
+
+        // 3. 追到毛线球附近时挥爪回拍，略带角度变化以增加玩耍感。
+        let fetch = self.fetch.as_ref().unwrap();
+        if fetch.pending_bat.is_some() || fetch.finish_at.is_some() || now < fetch.cooldown_until {
+            return;
+        }
+        let body = self.cat.chase.body();
+        let bg = (
+            bx as f32 / scale as f32,
+            by as f32 / (scale as f32 * rig::SIN),
+        );
+        let dist = (bg.0 - body.0).hypot(bg.1 - body.1);
+        if dist <= 52.0 && !self.cat.chase.dashing() {
+            let bats = fetch.bats;
+            self.cat.press(if bats.is_multiple_of(2) {
+                Clip::Left
+            } else {
+                Clip::Right
+            });
+            let px = self.pointer.0 as f32 / scale as f32;
+            let py = self.pointer.1 as f32 / (scale as f32 * rig::SIN);
+            let (dx, dz) = (px - bg.0, py - bg.1);
+            let ptr_dist = dx.hypot(dz);
+            let (vel, life) = if ptr_dist <= 45.0 {
+                let (sin, cos) = self.cat.chase.yaw.sin_cos();
+                ([sin as f64 * 320.0, cos as f64 * 320.0], 0.9)
+            } else {
+                let base_angle = dz.atan2(dx) as f64;
+                let offset = if bats == 0 {
+                    if dx >= 0.0 { 0.3 } else { -0.3 }
+                } else {
+                    0.0
+                };
+                let (min_s, max_s) = if bats == 0 {
+                    (460.0, 760.0)
+                } else {
+                    (340.0, 580.0)
+                };
+                let speed = (ptr_dist as f64 * 2.2).clamp(min_s, max_s);
+                let angle = base_angle + offset;
+                let life = if bats == 0 { 2.1 } else { 1.4 };
+                ([angle.cos() * speed, angle.sin() * speed], life)
+            };
+            let fetch = self.fetch.as_mut().unwrap();
+            fetch.pending_bat = Some((now + Duration::from_millis(140), vel, life));
+        }
+    }
+
     /// 先按事件发生的位置更新按键和拖拽状态，再由绘制时钟消费最新状态。
     fn input(&mut self, event: Event, scale: f64, now: Instant) {
         let (x, y) = self.pointer;
+        let sample = now.saturating_duration_since(self.start).as_secs_f64();
         match event {
             Event::Move(..) => {
+                self.cursor.moved(x, y, sample);
+                // 宽限期内吸收甩球后的手部惯性；之后明显移动指针立即取消追球。
+                if let Some(fetch) = &mut self.fetch {
+                    if now.saturating_duration_since(fetch.started) < Duration::from_millis(220) {
+                        fetch.origin = (x, y);
+                    } else if (x - fetch.origin.0).hypot(y - fetch.origin.1) > 45.0 {
+                        self.cancel_fetch(now, true);
+                    }
+                }
                 let sleeping = matches!(self.cat.clip, Clip::Sleep | Clip::LieDown | Clip::Sit);
-                self.cat.moved(
-                    x as f32,
-                    y as f32,
-                    self.origin.is_some(),
-                    now.saturating_duration_since(self.start).as_secs_f64(),
-                );
+                self.cat
+                    .moved(x as f32, y as f32, self.origin.is_some(), sample);
                 if !self.held
                     && self.cat.clip != Clip::Spin
                     && let Some((u, v)) = self.origin
@@ -152,25 +310,108 @@ impl Scene {
                 return;
             }
             Event::Left(true) if self.cat.clip != Clip::Spin => {
+                if self.fetch.is_some() {
+                    self.cancel_fetch(now, true);
+                }
                 self.origin = Some((x, y));
+                self.cursor.set_pressed(true);
+                self.cursor.pulse_click();
                 self.cat.press(Clip::Left);
             }
             Event::Left(false) => {
                 self.origin = None;
-                if self.held
-                    && let Some(yarn) = &mut self.yarn
-                {
-                    yarn.release(now)
-                }
+                self.cursor.set_pressed(false);
+                let was_held = self.held;
                 self.held = false;
+                if was_held && let Some(yarn) = &mut self.yarn {
+                    yarn.release(now);
+                    if self.cat.behaviors.fetch
+                        && self.cat.clip != Clip::Spin
+                        && yarn.launch_fetch(now, 3.4)
+                    {
+                        let (bx, by) = yarn.center();
+                        self.fetch = Some(Fetch {
+                            origin: (x, y),
+                            started: now,
+                            pending_bat: None,
+                            bats: 0,
+                            cooldown_until: now + Duration::from_millis(160),
+                            finish_at: None,
+                        });
+                        self.cat.chase_ball(bx as f32, by as f32, sample);
+                    }
+                }
             }
-            Event::Right if !self.held => self.cat.press(Clip::Right),
-            Event::Middle if !self.held => self.cat.press(Clip::Both),
-            Event::Wheel(dx, dy) if !self.held => self.cat.scroll(dx, dy),
+            Event::Right if !self.held => {
+                if self.fetch.is_some() {
+                    self.cancel_fetch(now, true);
+                }
+                self.cursor.pulse_click();
+                self.cat.press(Clip::Right);
+            }
+            Event::Middle if !self.held => {
+                if self.fetch.is_some() {
+                    self.cancel_fetch(now, true);
+                }
+                self.cursor.pulse_click();
+                self.cat.press(Clip::Both);
+            }
+            Event::Wheel(dx, dy) if !self.held => {
+                if self.fetch.is_some() {
+                    self.cancel_fetch(now, true);
+                }
+                self.cat.scroll(dx, dy);
+            }
             Event::Volume if !self.held => self.cat.meow(),
+            Event::Shape(shape) => {
+                self.cursor.set_shape(shape);
+                self.cat.set_cursor_shape(shape);
+            }
+            Event::Configure(config) => {
+                self.cat.behaviors = config.behaviors;
+                if !config.behaviors.fetch && self.fetch.is_some() {
+                    self.cancel_fetch(now, true);
+                }
+            }
             _ => {}
         }
         self.next = now;
+    }
+
+    /// 推进一帧追球、猫咪姿态和毛线球物理，方便无头单元测试直接复用。
+    /// @param dt 本帧间隔（秒）
+    /// @param scale 猫的缩放比例
+    /// @param now 当前单调时刻
+    /// @return 本帧求解后的猫咪姿态
+    fn tick(&mut self, dt: f64, scale: f64, now: Instant) -> rig::Pose {
+        self.step_fetch(scale, now);
+        let pose = self.cat.advance(
+            dt,
+            now.saturating_duration_since(self.start).as_secs_f64(),
+            self.screen.width as f32,
+            self.screen.height as f32,
+            scale as f32,
+            self.held,
+        );
+        if self.cat.hunt_landed() {
+            self.cursor.pulse_click();
+        }
+        if let Some(ball) = &mut self.yarn {
+            if self.held {
+                ball.carry(
+                    self.pointer.0,
+                    self.pointer.1,
+                    self.cat.layers.grip,
+                    self.cat.layers.yaw,
+                    dt,
+                );
+            }
+            if !ball.step(dt, now) {
+                self.yarn = None;
+                self.cancel_fetch(now, false);
+            }
+        }
+        pose
     }
 
     /// 黑点随坐标立即移动，猫与球按各自状态绘制，避免高回报率鼠标导致重复绘制整只猫。
@@ -184,15 +425,10 @@ impl Scene {
                 .as_secs_f64()
                 .clamp(0.001, 0.1);
             self.last = now;
-            let pose = self.cat.advance(
-                dt,
-                now.duration_since(self.start).as_secs_f64(),
-                s.width as f32,
-                s.height as f32,
-                settings.scale as f32,
-                self.held,
-            );
+            self.cat.behaviors = settings.behaviors;
+            let pose = self.tick(dt, settings.scale, now);
             let (cat_x, cat_y) = self.cat.position(settings.scale as f32);
+            self.renderer.opacity = self.cat.opacity;
             let image = self.renderer.draw(
                 &pose,
                 settings.scale,
@@ -207,19 +443,26 @@ impl Scene {
                 cat_y.round() as i32 - paint::ORIGIN.1,
                 image,
             )?;
-            if let Some(ball) = &mut self.yarn {
-                if self.held {
-                    ball.carry(x, y, self.cat.layers.grip, self.cat.layers.yaw, dt)
-                }
-                if ball.step(dt, now) {
-                    let (bx, by, image) = ball.draw(s.scale);
-                    d.show(Layer::Yarn, s, bx, by, &image)?;
-                } else {
-                    d.hide(Layer::Yarn)?;
-                    self.yarn = None;
-                }
+            if let Some(ball) = &self.yarn {
+                let (bx, by, image) = ball.draw(s.scale);
+                d.show(Layer::Yarn, s, bx, by, &image)?;
+            } else if d.visible(Layer::Yarn) {
+                d.hide(Layer::Yarn)?;
             }
-            let fps = self.cat.fps(s.hz, settings.low_power);
+            if self.cursor.update(
+                dt as f32,
+                settings.orange,
+                self.cat.stalking(),
+                self.cat.affectionate(),
+            ) {
+                self.cursor_dirty = true;
+            }
+            let base_fps = self.cat.fps(s.hz, settings.low_power);
+            let fps = if self.cursor.animating() {
+                base_fps.max(s.hz.min(60))
+            } else {
+                base_fps
+            };
             let interval = Duration::from_secs_f64(1. / fps as f64);
             self.next += interval;
             if self.next <= now {
@@ -231,9 +474,10 @@ impl Scene {
             if d.visible(Layer::Yarn) && self.laser_pos.take().is_some() {
                 d.hide(Layer::Laser)?
             }
-        } else if self.laser_pos != Some(pos) || !d.visible(Layer::Laser) {
-            d.show(Layer::Laser, s, pos.0, pos.1, &self.dot)?;
+        } else if self.laser_pos != Some(pos) || self.cursor_dirty || !d.visible(Layer::Laser) {
+            d.show(Layer::Laser, s, pos.0, pos.1, self.cursor.pixmap())?;
             self.laser_pos = Some(pos);
+            self.cursor_dirty = false;
         }
         Ok(due)
     }
@@ -297,6 +541,7 @@ fn main() -> Result<()> {
     let mut scene: Option<Scene> = None;
     let mut global = None;
     let mut left_down = false;
+    let mut cursor_shape: Option<CursorShape> = None;
     let mut events = Vec::new();
     let mut pointer_at = Instant::now();
     let debug = env::var_os("CATCURSOR_DEBUG").is_some();
@@ -338,6 +583,7 @@ fn main() -> Result<()> {
                 }
                 Some(Event::Move(x, y)) => global = Some((x, y)),
                 Some(Event::Left(down)) => left_down = down,
+                Some(Event::Shape(shape)) => cursor_shape = Some(shape),
                 _ => {}
             }
             let screen = global
@@ -353,7 +599,12 @@ fn main() -> Result<()> {
                 scene = screen.map(|s| {
                     let (x, y) = global.unwrap();
                     let pointer = (x - s.x as f64, y - s.y as f64);
-                    let mut state = Scene::new(s, pointer, settings.scale, sample);
+                    let mut state =
+                        Scene::new(s, pointer, settings.scale, settings.behaviors, sample);
+                    if let Some(shape) = cursor_shape {
+                        state.cursor.set_shape(shape);
+                        state.cat.set_cursor_shape(shape);
+                    }
                     if left_down {
                         state.origin = Some(pointer)
                     }
@@ -361,6 +612,7 @@ fn main() -> Result<()> {
                 });
             }
             if let (Some(state), Some(event), Some((x, y))) = (&mut scene, event, global) {
+                state.cat.behaviors = settings.behaviors;
                 state.pointer = (x - state.screen.x as f64, y - state.screen.y as f64);
                 state.input(event, settings.scale, sample);
             }
@@ -457,7 +709,7 @@ mod tests {
             hz: 60,
         };
         let now = Instant::now();
-        let mut scene = Scene::new(screen, (10., 10.), 0.78, now);
+        let mut scene = Scene::new(screen, (10., 10.), 0.78, motion::Behaviors::default(), now);
         scene.input(Event::Left(true), 0.78, now);
         for i in [12., 13.] {
             scene.pointer = (i, 10.);
@@ -480,7 +732,13 @@ mod tests {
             hz: 240,
         };
         let start = Instant::now();
-        let mut scene = Scene::new(screen, (1320., 700.), 0.78, start);
+        let mut scene = Scene::new(
+            screen,
+            (1320., 700.),
+            0.78,
+            motion::Behaviors::default(),
+            start,
+        );
         // 1. 模拟 240 Hz 输入、60 Hz 绘制，确保低占用模式仍保留圈内采样。
         for i in 1..=240 {
             let t = i as f64 / 240.;
@@ -526,5 +784,191 @@ mod tests {
         assert!(dizzy);
         assert_ne!(scene.cat.clip, Clip::Spin);
         assert!((scene.cat.chase.x - 2000.).hypot(scene.cat.chase.y - 600.) < 35.);
+    }
+
+    /// 模拟抓取并甩出毛线球，返回松手时刻。
+    /// @param scene 测试场景
+    /// @param start 起始时刻
+    /// @param step_px 每帧向右拖动的逻辑像素
+    /// @return 松手时的单调时刻
+    fn toss_yarn(scene: &mut Scene, start: Instant, step_px: f64) -> Instant {
+        let dt = 1. / 60.;
+        scene.pointer = (300., 350.);
+        scene.input(Event::Left(true), 0.78, start);
+        let mut now = start;
+        for i in 1..=18 {
+            now = start + Duration::from_secs_f64(i as f64 * dt);
+            scene.pointer = (300. + i as f64 * step_px, 350.);
+            scene.input(Event::Move(scene.pointer.0, scene.pointer.1), 0.78, now);
+            scene.tick(dt, 0.78, now);
+        }
+        scene.input(Event::Left(false), 0.78, now);
+        now
+    }
+
+    #[test]
+    fn fast_toss_triggers_fetch_bat_and_returns_to_pointer() {
+        let screen = Screen {
+            x: 0,
+            y: 0,
+            width: 1400,
+            height: 900,
+            scale: 1,
+            hz: 60,
+        };
+        let start = Instant::now();
+        let dt = 1. / 60.;
+        let mut scene = Scene::new(
+            screen,
+            (300., 350.),
+            0.78,
+            motion::Behaviors::default(),
+            start,
+        );
+        let release = toss_yarn(&mut scene, start, 12.0);
+        assert!(scene.fetch.is_some());
+        assert!(!scene.held);
+
+        let real_ptr = scene.pointer;
+        let mut batted = false;
+        let mut alive_past_default = false;
+        let mut min_ball_gap = f32::MAX;
+        let mut prev_dist = scene.yarn.as_ref().unwrap().center().0 - real_ptr.0;
+        for i in 1..=290 {
+            let now = release + Duration::from_secs_f64(i as f64 * dt);
+            // 宽限期内轻微惯性移动不应打断追球。
+            if i == 5 {
+                scene.pointer = (real_ptr.0 + 18.0, real_ptr.1);
+                scene.input(Event::Move(scene.pointer.0, scene.pointer.1), 0.78, now);
+                assert!(scene.fetch.is_some());
+            }
+            scene.tick(dt, 0.78, now);
+            if i > 60 && scene.yarn.is_some() {
+                alive_past_default = true;
+            }
+            if let Some(fetch) = &scene.fetch
+                && fetch.bats > 0
+            {
+                batted = true;
+            }
+            if scene.fetch.is_some()
+                && i >= 20
+                && scene.cat.layers.strike_progress().is_none()
+                && let Some(ball) = &scene.yarn
+            {
+                let (bx, by) = ball.center();
+                let cat_pos = scene.cat.position(0.78);
+                let gap = ((cat_pos.0 - bx as f32) / 0.78).hypot((cat_pos.1 - by as f32) / 0.78);
+                min_ball_gap = min_ball_gap.min(gap);
+            }
+            if let Some(ball) = &scene.yarn {
+                prev_dist = prev_dist.min(ball.center().0 - scene.pointer.0);
+            }
+        }
+        assert!(
+            min_ball_gap >= 52.0,
+            "thrown yarn ball overlapped cat during fetch: min_ball_gap={min_ball_gap:.1}"
+        );
+        assert!(
+            alive_past_default,
+            "ball should live past 0.9s while fetching"
+        );
+        assert!(batted, "cat should bat the tossed ball at least once");
+        assert!(scene.fetch.is_none(), "fetch should finish within 4.2s");
+        assert!(
+            (scene.cat.chase.x - scene.pointer.0 as f32)
+                .hypot(scene.cat.chase.y - scene.pointer.1 as f32)
+                < 90.,
+            "cat should return toward real pointer"
+        );
+    }
+
+    #[test]
+    fn slow_release_or_disabled_fetch_uses_default_fade() {
+        let screen = Screen {
+            x: 0,
+            y: 0,
+            width: 1400,
+            height: 900,
+            scale: 1,
+            hz: 60,
+        };
+        let dt = 1. / 60.;
+        for (behaviors, step_px) in [
+            (motion::Behaviors::default(), 2.0),
+            (
+                motion::Behaviors {
+                    fetch: false,
+                    ..motion::Behaviors::default()
+                },
+                12.0,
+            ),
+        ] {
+            let start = Instant::now();
+            let mut scene = Scene::new(screen, (300., 350.), 0.78, behaviors, start);
+            let release = toss_yarn(&mut scene, start, step_px);
+            assert!(scene.fetch.is_none());
+            assert!(scene.yarn.is_some());
+            scene.tick(dt, 0.78, release + Duration::from_millis(950));
+            assert!(scene.yarn.is_none());
+        }
+    }
+
+    #[test]
+    fn move_click_or_toggle_cancels_fetch_and_fades_ball() {
+        let screen = Screen {
+            x: 0,
+            y: 0,
+            width: 1400,
+            height: 900,
+            scale: 1,
+            hz: 60,
+        };
+        let dt = 1. / 60.;
+        for action in ["move", "click", "toggle"] {
+            let start = Instant::now();
+            let mut scene = Scene::new(
+                screen,
+                (300., 350.),
+                0.78,
+                motion::Behaviors::default(),
+                start,
+            );
+            let release = toss_yarn(&mut scene, start, 12.0);
+            assert!(scene.fetch.is_some());
+            let cancel_at = release + Duration::from_millis(260);
+            scene.tick(dt, 0.78, cancel_at);
+            match action {
+                "move" => {
+                    scene.pointer = (scene.pointer.0 + 80.0, scene.pointer.1);
+                    scene.input(
+                        Event::Move(scene.pointer.0, scene.pointer.1),
+                        0.78,
+                        cancel_at,
+                    );
+                }
+                "click" => {
+                    scene.input(Event::Left(true), 0.78, cancel_at);
+                }
+                _ => {
+                    let cfg = Settings {
+                        orange: false,
+                        scale: 0.78,
+                        low_power: false,
+                        hide_cursor: true,
+                        behaviors: motion::Behaviors {
+                            fetch: false,
+                            ..motion::Behaviors::default()
+                        },
+                        paused: false,
+                    };
+                    scene.input(Event::Configure(cfg), 0.78, cancel_at);
+                }
+            }
+            assert!(scene.fetch.is_none(), "{action} should cancel fetch");
+            assert!(scene.yarn.is_some(), "{action} should fade rather than pop");
+            scene.tick(dt, 0.78, cancel_at + Duration::from_millis(550));
+            assert!(scene.yarn.is_none(), "{action} ball should finish fading");
+        }
     }
 }

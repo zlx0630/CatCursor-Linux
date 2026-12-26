@@ -141,16 +141,13 @@ impl Wayland {
             surface.set_input_region(Some(&empty));
             empty.destroy();
             surface.set_buffer_scale(screen.scale as i32);
-            let namespace = match layer {
-                Layer::Cat => "catcursor",
-                Layer::Laser => "catcursor-laser",
-                Layer::Yarn => "catcursor-yarn",
-            };
+            // KWin 将未知 scope 归为普通窗口并在 Win+D 显示桌面时隐藏；
+            // 设为 "dock" 可豁免隐藏，同时 Overlay 层级和 exclusive_zone(-1) 保持置顶与无占位。
             let role = self.shell.get_layer_surface(
                 &surface,
                 Some(&output.wl),
                 zwlr_layer_shell_v1::Layer::Overlay,
-                namespace.into(),
+                "dock".into(),
                 &qh,
                 layer,
             );

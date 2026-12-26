@@ -50,8 +50,18 @@ pub struct Yarn {
     rotation: [[f64; 3]; 3],
     tail: [[f64; 2]; 15],
     grip_time: f64,
+    /// 上一次拖动时的真实指针位置（屏幕逻辑像素），用于过滤双爪接管导致的虚假加速。
+    last_pointer: [f64; 2],
+    /// 平滑后的真实指针拖动速度（逻辑像素/秒）。
+    drag_speed: f64,
+    /// 拖动期间衰减保留的近期峰值拖动速度，用于兼容甩球松手前的短暂停顿。
+    peak_speed: f64,
+    /// 最近一次有效拖动方向的单位向量（地面坐标系），用于补足短停顿后的滚出方向。
+    last_dir: [f64; 2],
     /// 真实松手时刻与渲染步长分开计时，卡顿不会延长毛线球寿命。
     released: Option<Instant>,
+    /// 本次松手后保持可见的总时长（秒），追球期间可延长。
+    lifetime: f64,
     opacity: f64,
 }
 
@@ -80,9 +90,66 @@ impl Yarn {
                 ]
             }),
             grip_time: 0.0,
+            last_pointer: [x, y],
+            drag_speed: 0.0,
+            peak_speed: 0.0,
+            last_dir: [1.0, 0.0],
             released: None,
+            lifetime: LIFETIME,
             opacity: 1.0,
         }
+    }
+
+    /// 返回当前球在屏幕上的平面速度，单位为逻辑像素/秒。
+    pub fn speed(&self) -> f64 {
+        self.velocity[0].hypot(self.velocity[1] * SIN)
+    }
+
+    /// 延长松手后的显示时长，追球期间维持完全不透明。
+    /// @param now 重新计时的单调时刻
+    /// @param lifetime 延长的总存活时长（秒）
+    pub fn extend(&mut self, now: Instant, lifetime: f64) {
+        self.released = Some(now);
+        self.lifetime = lifetime;
+        self.opacity = 1.0;
+    }
+
+    /// 由猫拍击毛线球，按地面速度施加冲量并重新计算存活时长。
+    /// @param vx 地面横向速度（逻辑像素/秒）
+    /// @param vz 地面纵向速度（地面单位/秒）
+    /// @param now 拍击生效的单调时刻
+    /// @param lifetime 拍击后毛线球存活时长（秒）
+    pub fn bat(&mut self, vx: f64, vz: f64, now: Instant, lifetime: f64) {
+        let speed = vx.hypot(vz);
+        let factor = if speed > 1100.0 { 1100.0 / speed } else { 1.0 };
+        self.velocity = [vx * factor, vz * factor];
+        self.released = Some(now);
+        self.lifetime = lifetime;
+        self.opacity = 1.0;
+    }
+
+    /// 取消追球时缩短剩余寿命，使毛线球在最多 0.5 秒内平滑淡出。
+    /// @param now 触发淡出的单调时刻
+    pub fn fade(&mut self, now: Instant) {
+        if let Some(released) = self.released {
+            let elapsed = now.saturating_duration_since(released).as_secs_f64();
+            self.lifetime = self.lifetime.min(elapsed + 0.5);
+        }
+    }
+
+    /// 判断松手时是否满足追球速度（兼容甩动后短暂停顿），满足则延长球寿命。
+    /// @param now 松手的单调时刻
+    /// @param lifetime 追球期间保持可见的时长（秒）
+    /// @return 是否成功启动追球
+    pub fn launch_fetch(&mut self, now: Instant, lifetime: f64) -> bool {
+        if self.drag_speed < 145.0 && self.peak_speed < 185.0 {
+            return false;
+        }
+        if self.speed() < 180.0 {
+            self.velocity = [self.last_dir[0] * 360.0, self.last_dir[1] * 360.0];
+        }
+        self.extend(now, lifetime);
+        true
     }
 
     /// 获取当前球心在屏幕内的逻辑坐标。
@@ -116,6 +183,16 @@ impl Yarn {
         for (i, distance) in delta.into_iter().enumerate() {
             self.pos[i] += distance;
             self.velocity[i] += (distance / dt.max(0.004) - self.velocity[i]) * smoothing;
+        }
+        // 只统计真实指针拖动速度，避免猫爪接管毛线球时被误判成快速甩球。
+        let (px, py) = (x - self.last_pointer[0], y - self.last_pointer[1]);
+        self.last_pointer = [x, y];
+        self.drag_speed += (px.hypot(py) / dt.max(0.004) - self.drag_speed) * smoothing;
+        self.peak_speed = (self.peak_speed * (-dt / 0.15).exp()).max(self.drag_speed);
+        let (gx, gz) = (px, py / SIN);
+        let dist = gx.hypot(gz);
+        if dist > 0.5 {
+            self.last_dir = [gx / dist, gz / dist];
         }
     }
 
@@ -189,10 +266,10 @@ impl Yarn {
         // 1. 拖动时球心由 carry 控制，仅松手后计算惯性。
         if let Some(released) = self.released {
             let elapsed = now.saturating_duration_since(released).as_secs_f64();
-            if elapsed >= LIFETIME {
+            if elapsed >= self.lifetime {
                 return false;
             }
-            self.opacity = ((LIFETIME - elapsed) / 0.5).min(1.0);
+            self.opacity = ((self.lifetime - elapsed) / 0.5).min(1.0);
             self.coast(dt.clamp(0.001, 0.05));
         }
 
@@ -398,5 +475,58 @@ mod tests {
             .unwrap();
         assert_eq!(pixel.alpha(), 128);
         assert!(!ball.step(dt, now + Duration::from_millis(900)));
+    }
+
+    #[test]
+    fn fetch_extend_bat_and_fade_control_velocity_and_lifetime() {
+        let mut ball = Yarn::new(200.0, 120.0, 0.78, 800.0, 600.0);
+        let now = Instant::now();
+        let dt = 1.0 / 60.0;
+        for i in 1..=12 {
+            ball.carry(200.0 + i as f64 * 12.0, 120.0, None, 0.0, dt);
+            assert!(ball.step(dt, now));
+        }
+        ball.release(now);
+        assert!(ball.speed() > 220.0);
+
+        // 1. 延长寿命后超过默认 0.9 秒仍应完全不透明。
+        ball.extend(now, 3.0);
+        let later = now + Duration::from_millis(1200);
+        assert!(ball.step(dt, later));
+        assert_eq!(ball.opacity, 1.0);
+
+        // 2. 拍击速度会被限制到 1100，随后继续滚动。
+        ball.bat(2000.0, 0.0, later, 1.5);
+        assert!((ball.velocity[0] - 1100.0).abs() < 1e-6);
+        let before = ball.center().0;
+        assert!(ball.step(dt, later + Duration::from_millis(100)));
+        assert!(ball.center().0 > before);
+
+        // 3. 提前淡出时最多再保留 0.5 秒。
+        let cancel_at = later + Duration::from_millis(150);
+        ball.fade(cancel_at);
+        assert!(ball.step(dt, cancel_at + Duration::from_millis(250)));
+        assert!((ball.opacity - 0.5).abs() < 1e-6);
+        assert!(!ball.step(dt, cancel_at + Duration::from_millis(500)));
+
+        // 4. 甩球后短暂停顿仍可用峰值速度触发追球，缓慢拖动不会触发。
+        let mut paused = Yarn::new(200.0, 120.0, 0.78, 800.0, 600.0);
+        for i in 1..=12 {
+            paused.carry(200.0 + i as f64 * 12.0, 120.0, None, 0.0, dt);
+        }
+        for _ in 0..8 {
+            paused.carry(344.0, 120.0, None, 0.0, dt);
+        }
+        paused.release(now);
+        assert!(paused.speed() < 145.0);
+        assert!(paused.launch_fetch(now, 3.4));
+        assert!(paused.speed() >= 300.0);
+
+        let mut slow = Yarn::new(200.0, 120.0, 0.78, 800.0, 600.0);
+        for i in 1..=12 {
+            slow.carry(200.0 + i as f64 * 1.5, 120.0, None, 0.0, dt);
+        }
+        slow.release(now);
+        assert!(!slow.launch_fetch(now, 3.4));
     }
 }

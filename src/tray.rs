@@ -10,10 +10,10 @@ use std::pin::Pin;
 use std::task::{Context, Waker};
 use std::time::{Duration, Instant};
 
-use ksni::menu::{CheckmarkItem, MenuItem, RadioGroup, RadioItem, StandardItem};
+use ksni::menu::{CheckmarkItem, MenuItem, RadioGroup, RadioItem, StandardItem, SubMenu};
 use ksni::{Handle, TrayMethods};
 
-use crate::{Event, Sender};
+use crate::{Event, Sender, motion::Behaviors};
 
 /// 原版托盘的小、中、大三档缩放比例。
 const SCALES: [f64; 3] = [0.55, 0.78, 1.16];
@@ -24,6 +24,8 @@ pub struct Settings {
     pub scale: f64,
     pub low_power: bool,
     pub hide_cursor: bool,
+    /// 各项动画独立保存，旧配置缺少开关时启用。
+    pub behaviors: Behaviors,
     /// 暂停只影响本次运行。
     pub paused: bool,
 }
@@ -70,6 +72,7 @@ impl Settings {
                 .map(|(_, value)| value.trim())
                 .unwrap_or("")
         };
+        let enabled = |key| !matches!(get(key), "false" | "0");
         Self {
             orange: get("coat") == "orange",
             scale: get("scale")
@@ -78,7 +81,15 @@ impl Settings {
                 .filter(|s| SCALES.contains(s))
                 .unwrap_or(SCALES[1]),
             low_power: matches!(get("lowPower"), "true" | "1"),
-            hide_cursor: !matches!(get("hideCursor"), "false" | "0"),
+            hide_cursor: enabled("hideCursor"),
+            behaviors: Behaviors {
+                details: enabled("details"),
+                hunt: enabled("hunt"),
+                rest: enabled("rest"),
+                fetch: enabled("fetch"),
+                pet: enabled("pet"),
+                easter: enabled("easter"),
+            },
             paused: false,
         }
     }
@@ -180,6 +191,21 @@ impl ksni::Tray for Tray {
             label: label.into(),
             ..Default::default()
         };
+        let toggle = |label: &str, key: &'static str, field: fn(&mut Behaviors) -> &mut bool| {
+            let mut current = self.settings.behaviors;
+            CheckmarkItem {
+                label: label.into(),
+                checked: *field(&mut current),
+                activate: Box::new(move |t: &mut Self| {
+                    let value = field(&mut t.settings.behaviors);
+                    *value = !*value;
+                    let text = if *value { "true" } else { "false" };
+                    t.apply(key, text);
+                }),
+                ..Default::default()
+            }
+            .into()
+        };
         vec![
             StandardItem {
                 label: if self.settings.paused {
@@ -212,6 +238,23 @@ impl ksni::Tray for Tray {
                     t.settings.hide_cursor = !t.settings.hide_cursor;
                     t.apply("hideCursor", &t.settings.hide_cursor.to_string());
                 }),
+                ..Default::default()
+            }
+            .into(),
+            SubMenu {
+                label: "动作与交互".into(),
+                submenu: vec![
+                    toggle("眼耳尾微动作与肉垫", "details", |b| &mut b.details),
+                    toggle("捕猎与飞扑", "hunt", |b| &mut b.hunt),
+                    toggle("随机待机动作", "rest", |b| &mut b.rest),
+                    toggle("松手后追球", "fetch", |b| &mut b.fetch),
+                    toggle("抚摸互动", "pet", |b| &mut b.pet),
+                    toggle(
+                        "趣味彩蛋（生气/追蝶/喷嚏/做梦）",
+                        "easter",
+                        |b| &mut b.easter,
+                    ),
+                ],
                 ..Default::default()
             }
             .into(),
@@ -380,9 +423,26 @@ mod tests {
                 scale: 1.16,
                 low_power: true,
                 hide_cursor: false,
+                behaviors: Behaviors::default(),
                 paused: false
             }
         );
         assert_eq!(update_key("", "coat", "orange"), "[General]\ncoat=orange\n");
+        let options = Settings::parse(&update_key(&updated, "hunt", "false")).behaviors;
+        assert!(
+            !options.hunt
+                && options.fetch
+                && options.rest
+                && options.details
+                && options.pet
+                && options.easter
+        );
+        let extra = Settings::parse(&update_key(
+            &update_key(&updated, "pet", "false"),
+            "easter",
+            "0",
+        ))
+        .behaviors;
+        assert!(!extra.pet && !extra.easter && extra.hunt);
     }
 }

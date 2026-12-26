@@ -1,3 +1,4 @@
+use crate::cursor::CursorShape;
 use crate::{Event, Sender};
 use anyhow::{Result, ensure};
 use async_io::{Async, Timer};
@@ -7,13 +8,19 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use zbus::{Connection, Proxy, connection::Builder};
+use zbus::{Connection, Message, Proxy, connection::Builder};
 
 const KWIN: &str = "org.kde.KWin";
 const EFFECT: &str = "kwin_effect_catcursor";
 const SCRIPT: &str = "catcursor-pointer";
 /// 插件每 500 毫秒发送心跳，三次未收到则退回脚本。
 const STALE: Duration = Duration::from_millis(1500);
+
+enum Wake {
+    Pos(Option<Message>),
+    Shape(Option<Message>),
+    Timeout,
+}
 
 struct Pointer(Sender);
 
@@ -96,9 +103,11 @@ pub(super) async fn listen(
     let scripting = Proxy::new(&bus, KWIN, "/Scripting", "org.kde.kwin.Scripting").await?;
     let mut scripted = false;
     let monitor = async {
-        // 1. 仅接收 KWin 的坐标信号，插件空闲时每 500 毫秒仍会发送一次。
+        // 1. 仅订阅 KWin 的真实指针坐标与光标形状信号，不拿键盘输入框焦点污染鼠标形态。
         let bridge = Proxy::new(&bus, KWIN, "/catcursor", "org.catcursor.PointerBridge").await?;
         let mut signals = bridge.receive_signal("Pos").await?;
+        let mut shape_signals = bridge.receive_signal("Shape").await.ok();
+        let mut last_shape: Option<CursorShape> = None;
         let mut streaming = load_effect(&bus).await.unwrap_or(false);
         let mut deadline = Instant::now() + STALE;
         let mut timeout = Timer::at(deadline);
@@ -109,14 +118,28 @@ pub(super) async fn listen(
                 eprintln!("catcursor: 使用 KWin 脚本获取指针，保留系统箭头");
             }
 
-            // 2. 连续缺少三次心跳时退回脚本，插件恢复后立即停用脚本。
-            let signal = if streaming {
-                let Some(signal) = future::or(async { Some(signals.next().await) }, async {
-                    (&mut timeout).await;
-                    None
-                })
-                .await
-                else {
+            // 2. 连续缺少三次心跳时退回脚本；用 race 防止高回报率 Pos 饿死 Shape 信号。
+            let wake = future::or(
+                future::race(async { Wake::Pos(signals.next().await) }, async {
+                    if let Some(stream) = &mut shape_signals {
+                        Wake::Shape(stream.next().await)
+                    } else {
+                        future::pending().await
+                    }
+                }),
+                async {
+                    if streaming {
+                        (&mut timeout).await;
+                        Wake::Timeout
+                    } else {
+                        future::pending().await
+                    }
+                },
+            )
+            .await;
+
+            let signal = match wake {
+                Wake::Timeout => {
                     // 仅在计时器到期时续约，避免高回报率鼠标每秒数千次重建计时器。
                     if deadline > Instant::now() {
                         timeout.set_at(deadline);
@@ -125,10 +148,24 @@ pub(super) async fn listen(
                     active.store(false, Ordering::Relaxed);
                     streaming = false;
                     continue;
-                };
-                signal
-            } else {
-                signals.next().await
+                }
+                Wake::Shape(Some(msg)) => {
+                    if let Ok(name) = msg.body().deserialize::<String>() {
+                        let shape = CursorShape::parse(&name);
+                        if last_shape != Some(shape) {
+                            last_shape = Some(shape);
+                            if !sender.send(Event::Shape(shape)) {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Wake::Shape(None) => {
+                    shape_signals = None;
+                    continue;
+                }
+                Wake::Pos(sig) => sig,
             };
             let Some(signal) = signal else {
                 anyhow::bail!("KWin 信号流已断开")

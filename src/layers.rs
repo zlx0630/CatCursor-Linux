@@ -65,6 +65,14 @@ impl Layers {
         self.voice.is_some()
     }
 
+    /// 返回当前拍击进度与是否仍有后续连击排队，供起跳扑击与退步衔接使用。
+    /// @return `(phase, has_queued)`，无拍击时为 `None`
+    pub fn strike_progress(&self) -> Option<(f32, bool)> {
+        self.strike
+            .as_ref()
+            .map(|hit| (hit.phase, !self.queue.is_empty()))
+    }
+
     /// 冲刺时保留最近三次输入，连击时保留前两次和最新一次。
     pub fn press(&mut self, side: Clip) {
         if self.queue.len() == 3 {
