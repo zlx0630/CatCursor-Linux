@@ -21,6 +21,9 @@ Linux 版**直接复用上游渲染代码**（`web/cat.js`、`web/yarn.js` 原�
 - **Qt 6 + QtWebEngine + LayerShellQt**：每个输出一块**透明、点击穿透、Overlay 层**的 layer-shell 窗口。
   窗口只有一个小方块（≤700×700）而不是全屏，跟着猫移动，避免全屏透明表面的合成开销。
 - **红点**：用独立的 48×48 原生 QML 小窗口贴在指针上（上游是原生 NSView / WinForms 绘制的）。
+  注意：KWin 对 layer-shell 表面的 **margin 是以 work area（输出减去面板占用的区域）为原点**的（本机 workArea 原点 (6,43)），
+  普通 `exclusiveZone=0` 会让所有覆盖层窗口整体偏移面板高度 → 红点不在真指针上、点击看似“落在猫头”。必须 `setExclusiveZone(-1)`
+  （overlay 层忽略独占区），margin 才以输出左上角为原点。
 - **指针位置**：Wayland 没有公开的全局指针坐标。装了 `kwin-effect` 插件时由插件在 KWin 内监听 `Cursor::posChanged`，
   事件驱动地推 D-Bus 信号（`/catcursor org.catcursor.PointerBridge.Pos`，无轮询，红点跟手）；插件不在时退回运行时加载的
   KWin 脚本轮询 `workspace.cursorPos` 每 16ms 推一次（实测滞后 ~20–30ms；脚本在本进程停止应答约 5 秒后自卸载，不会残留）。

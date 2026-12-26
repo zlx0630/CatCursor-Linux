@@ -66,7 +66,12 @@ Overlay::Overlay(QScreen *screen, const QUrl &pageUrl, bool layerShell, QObject 
             ls->setScope(QStringLiteral("catcursor"));
             ls->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop
                                                          | LayerShellQt::Window::AnchorLeft));
-            ls->setExclusiveZone(0);
+            // -1: KWin places layer surfaces of the Overlay layer relative to
+            // the *work area* (output minus panel struts) when the exclusive
+            // zone is >= 0, which shifted every window by the panel height
+            // (e.g. 6,43 on this desktop). -1 means "ignore exclusive zones":
+            // margins are then relative to the output's top-left corner.
+            ls->setExclusiveZone(-1);
             ls->setLayer(LayerShellQt::Window::LayerOverlay);
             ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
             ls->setActivateOnShow(false);
@@ -123,6 +128,10 @@ void Overlay::place(QQuickWindow *window, const QRect &rect)
 {
     if (!window)
         return;
+    if (qEnvironmentVariableIsSet("CATCURSOR_DEBUG")) {
+        qInfo().noquote() << "catcursor: place" << window->title() << rect << "size" << window->size()
+                          << "geom" << window->geometry() << "dpr" << window->devicePixelRatio();
+    }
 #ifdef HAVE_LAYERSHELL
     if (layerShell_) {
         if (auto *ls = LayerShellQt::Window::get(window)) {
@@ -175,7 +184,7 @@ void Overlay::setLaser(const QPointF &pos, bool visible)
                 ls->setScope(QStringLiteral("catcursor-laser"));
                 ls->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop
                                                          | LayerShellQt::Window::AnchorLeft));
-                ls->setExclusiveZone(0);
+                ls->setExclusiveZone(-1); // full-output coordinates, see constructor
                 ls->setLayer(LayerShellQt::Window::LayerOverlay);
                 ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
                 ls->setActivateOnShow(false);
