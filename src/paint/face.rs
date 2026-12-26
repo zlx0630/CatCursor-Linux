@@ -1,0 +1,283 @@
+//! 将眼、嘴、额头纹样贴合到头部椭球，转身时只保留朝向相机的部分。
+use super::*;
+
+fn normal(p: Point) -> Point {
+    let n = (p.0 * p.0 + p.1 * p.1 + p.2 * p.2).sqrt().max(1e-6);
+    Point(p.0 / n, p.1 / n, p.2 / n)
+}
+
+fn project(j: &[Point; 43], p: Point) -> Point {
+    j[4].along(j[7], p.0).along(j[8], p.1).along(j[9], p.2)
+}
+
+/// 单位方向与头部椭球的交点和法线。
+fn skull(p: Point) -> (Point, Point) {
+    let u = normal(Point(p.0 / 26., p.1 / 20., p.2 / 21.5));
+    (
+        Point(u.0 * 26., u.1 * 20., u.2 * 21.5),
+        normal(Point(u.0 / 26., u.1 / 20., u.2 / 21.5)),
+    )
+}
+
+/// 在球面切平面排布五官后，再将每个轮廓点投回头部。
+fn decal(j: &[Point; 43], az: f32, el: f32, s: f32) -> impl Fn(f32, f32) -> (Point, f32) + '_ {
+    let (p, n) = skull(Point(az.sin() * el.cos(), el.sin(), az.cos() * el.cos()));
+    let x = normal(Point(n.2, 0., -n.0));
+    let y = Point(n.1 * x.2, n.2 * x.0 - n.0 * x.2, -n.1 * x.0);
+    move |u, v| {
+        let (a, b) = skull(p.along(x, u).along(y, v));
+        (
+            project(j, a),
+            (j[7].2 * b.0 + j[8].2 * b.1 + j[9].2 * b.2) / (s * 0.8),
+        )
+    }
+}
+
+impl Renderer {
+    fn visible(&self, p: Point) -> bool {
+        let n = self.image.width() as usize;
+        let (x, y) = (p.0 as usize, p.1 as usize);
+        if x >= n || y >= n {
+            return false;
+        }
+        let px = self.pixels[y * n + x];
+        px.part == HEAD || (px.distance < 0. && px.depth < p.2 + 0.5 * self.scale)
+    }
+
+    /// 限制表情在头部可见范围，保留横向转头时瞳孔和眼皮的透视。
+    pub(super) fn face(&mut self, j: &[Point; 43], f: &[f32; 16], spinner: f32) {
+        let s = self.scale;
+        if self.orange {
+            self.markings(j, f[11]);
+        }
+        let (open, happy, dizzy) = (f[0].clamp(0., 1.25), f[1].clamp(0., 1.), f[2]);
+        for sign in [1., -1.] {
+            let at = decal(
+                j,
+                sign * 0.485 + f[3].clamp(-1., 1.) * 0.09,
+                0.12 + f[4].clamp(-1., 1.) * 0.09,
+                s,
+            );
+            let alpha = smooth(at(0., 0.).1, 0.08, 0.26);
+            if alpha <= 0. {
+                continue;
+            }
+            let lid = happy.max(1. - smooth(open, 0.3, 0.55)) > 0.5 || dizzy > 0.5;
+            let color = if !self.orange {
+                AMBER
+            } else if lid {
+                DARK
+            } else {
+                0xfff3d6
+            };
+            let mut upper = if open > 0.12 {
+                0.3 + 0.7 * (open - 0.12) / 0.88
+            } else {
+                -0.5 + 0.8 * open / 0.12
+            };
+            let mut lower = -0.5 - 0.5 * (open / 0.3).min(1.);
+            if open > 1. {
+                upper = open;
+                lower = -open;
+            }
+            upper += (0.62 - upper) * happy;
+            lower += (0.62 - lower) * happy;
+            let offset = 1.2 * (1. - open.min(1.)) * (1. - happy) - 2. * happy;
+            let slant = 0.16
+                * smooth(open, 0., 0.3)
+                * (1. - smooth(open, 0.45, 0.95))
+                * (1. - happy)
+                * sign;
+            let count = if dizzy > 0.5 { 31 } else { 26 };
+            let mut pts = [Point::default(); 31];
+            let mut total = 0.;
+            let mut len = 0;
+            for i in 0..count {
+                let (a, b) = if dizzy > 0.5 {
+                    let t = i as f32 / 30.;
+                    let (v, u) = (TAU * t * 2.15 + f[13] * sign).sin_cos();
+                    let r = 6.1 * (0.06 + 0.94 * t);
+                    (r * u * sign, r * v)
+                } else {
+                    let (v, u) = (TAU * i as f32 / 26.).sin_cos();
+                    let r = 5.6 * (1. - 0.5 * dizzy);
+                    (
+                        u * r * (1. + 0.04 * happy.max(1. - open)),
+                        offset + r * v * if v > 0. { upper - slant * u } else { -lower },
+                    )
+                };
+                let (p, facing) = at(a, b);
+                if facing > 0.06 && self.visible(p) {
+                    pts[len] = p;
+                    total += facing;
+                    len += 1;
+                }
+            }
+            if len < 2 {
+                continue;
+            }
+            let width = 1.5 * s * if dizzy > 0.5 { 0.92 } else { 1. + 0.12 * happy };
+            let weight = 0.45 + 0.55 * (total * 1.15 / len as f32).min(1.);
+            self.stroke(
+                &pts[..len],
+                color,
+                (width * weight).max(0.95),
+                dizzy <= 0.5,
+                alpha,
+            );
+        }
+        if f[10] > 0.03 {
+            self.mouth(j, f[10].min(1.15));
+        }
+        if f[11] > 0.01 {
+            self.spinner(j, f[11], spinner);
+        }
+    }
+
+    /// 张嘴时绘制口腔、舌头和两颗小尖牙。
+    fn mouth(&mut self, j: &[Point; 43], open: f32) {
+        let at = decal(j, 0., -0.3, self.scale);
+        let alpha = smooth(at(0., 0.).1, 0.06, 0.24);
+        if alpha == 0. {
+            return;
+        }
+        let w = 2.8 + 5.2 * open.min(1.).sqrt();
+        let h = 12.5 * open;
+        let y = 3.2 - 1.6 * open;
+        for part in 0..if open > 0.35 { 4 } else { 2 } {
+            let mut path = PathBuilder::new();
+            let mut len = 0;
+            for i in 0..if part < 2 { 22 } else { 3 } {
+                let (v, u) = (TAU * i as f32 / 22.).sin_cos();
+                let (x, y) = match part {
+                    0 => (
+                        u * w * (1. - 0.1 * v.min(0.).powi(2)),
+                        y + v * if v > 0. { 2.2 * open } else { h },
+                    ),
+                    1 => (
+                        u * w * 0.62,
+                        y - 0.72 * h + v * h * if v > 0. { 0.26 } else { 0.2 },
+                    ),
+                    _ => (
+                        if part == 2 { w } else { -w } * [0.74, 0.34, 0.52][i],
+                        3.2 + open * [-0.5, 0.3, -4.2][i],
+                    ),
+                };
+                let (p, facing) = at(x, y);
+                if facing < 0.06 || !self.visible(p) {
+                    continue;
+                }
+                if len == 0 {
+                    path.move_to(p.0, p.1)
+                } else {
+                    path.line_to(p.0, p.1)
+                }
+                len += 1;
+            }
+            if len >= 3 {
+                path.close();
+                let color = match part {
+                    0 if self.orange => 0x6b1420,
+                    0 => 0xa32a38,
+                    1 => 0xf2878c,
+                    _ => 0xffffff,
+                };
+                self.fill(path, color, alpha);
+            }
+        }
+    }
+
+    /// 等待指示器位于额头，八个辐条随头部曲面透视缩短。
+    fn spinner(&mut self, j: &[Point; 43], amount: f32, phase: f32) {
+        let at = decal(j, 0., 0.99, self.scale);
+        let base = if self.orange {
+            [190., 92., 20.]
+        } else {
+            [62.; 3]
+        };
+        for i in 0..8 {
+            let t = i as f32 / 8.;
+            let (sin, cos) = (TAU * t).sin_cos();
+            let ray = |r: f32, v: f32| at(-sin * r - cos * v, cos * r - sin * v);
+            let (p, facing) = ray(7.4, 0.);
+            let alpha =
+                amount * smooth(facing, 0.16, 0.42) * smooth(j[9].2 / self.scale, -0.5, -0.15);
+            if alpha < 0.02 || !self.visible(p) {
+                continue;
+            }
+            let k = smooth((phase - t).rem_euclid(1.), 0.12, 0.98);
+            let [r, g, b] = base.map(|v| (255. + (v - 255.) * k).round() as u32);
+            let mut path = PathBuilder::new();
+            for m in 0..14 {
+                let sign = if m < 7 { 1. } else { -1. };
+                let (v, u) = ((m % 7) as f32 * TAU / 12. - TAU / 4.).sin_cos();
+                let p = ray(7.4 + sign * (0.95 + 1.75 * u), 1.75 * v * sign).0;
+                if m == 0 {
+                    path.move_to(p.0, p.1)
+                } else {
+                    path.line_to(p.0, p.1)
+                }
+            }
+            path.close();
+            self.fill(path, r << 16 | g << 8 | b, alpha);
+        }
+    }
+
+    /// 头顶、后脑和脸颊条纹使用椭球经纬线，转身后不会留在脸正面。
+    fn markings(&mut self, j: &[Point; 43], spinner: f32) {
+        let mut band = |a: f32, b: f32, c: f32, d: f32, w: f32, opacity: f32| {
+            let point = |t: f32| {
+                let (sa, ca) = (a + (c - a) * t).sin_cos();
+                let (sb, cb) = (b + (d - b) * t).sin_cos();
+                let p = Point(26. * sa, 20. * ca * sb, 21.5 * ca * cb);
+                let n = normal(Point(sa / 26., ca * sb / 20., ca * cb / 21.5));
+                (
+                    project(j, p),
+                    normal(j[7].along(j[7], n.0 - 1.).along(j[8], n.1).along(j[9], n.2)),
+                )
+            };
+            let mut path = PathBuilder::new();
+            let mut other = [Point::default(); 13];
+            let mut count = 0;
+            for i in 0..=12 {
+                let t = i as f32 / 12.;
+                let (p, n) = point(t);
+                if n.2 < -0.12 || !self.visible(p) {
+                    continue;
+                }
+                let q = point(t + 0.03).0;
+                let (x, y, z) = (q.0 - p.0, q.1 - p.1, q.2 - p.2);
+                let dir = normal(Point(
+                    y * n.2 - z * n.1,
+                    z * n.0 - x * n.2,
+                    x * n.1 - y * n.0,
+                ));
+                let r = w * self.scale * (4. * t * (1. - t)).powf(0.6);
+                let u = p.along(dir, r);
+                if count == 0 {
+                    path.move_to(u.0, u.1)
+                } else {
+                    path.line_to(u.0, u.1)
+                }
+                other[count] = p.along(dir, -r);
+                count += 1;
+            }
+            if count < 3 {
+                return;
+            }
+            for p in other[..count].iter().rev() {
+                path.line_to(p.0, p.1)
+            }
+            path.close();
+            self.fill(path, STRIPE, opacity);
+        };
+        for side in [-1., 1.] {
+            band(side * 0.98, 0.02, side * 1.5, -0.25, 1.25, 1.);
+            band(side * 0.94, -0.42, side * 1.42, -0.95, 1.2, 1.);
+            band(side * 0.36, 1.85, side * 0.42, 2.75, 1.5, 1.);
+            band(side * 0.27, 0.68, side * 0.3, 1.5, 1.5, 1. - spinner);
+        }
+        band(0., 1.75, 0., 2.95, 1.7, 1.);
+        band(0., 0.62, 0., 1.6, 1.7, 1. - spinner);
+    }
+}

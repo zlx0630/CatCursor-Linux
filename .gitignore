@@ -1,3 +1,5 @@
 build/
 kwin-effect/build/
 compile_commands.json
+
+/target/

@@ -1,0 +1,590 @@
+//! 移植自 CatController (MIT)。指针历史用屏幕像素，追赶和转向在去掉缩放与透视的地面上积分。
+use std::collections::VecDeque;
+use std::f64::consts::{FRAC_PI_4, PI, TAU};
+
+/// 相机俯角为 22°；速度感知只部分抵消透视压缩，避免上下移动时步态过快。
+const SIN: f64 = 0.374606593415912;
+/// sin(22°) 的 0.62 次幂，用于地面速度的纵向权重。
+const DEPTH: f64 = 0.5440223706223251;
+/// 原始拍击姿势中前爪伸出 40 单位，加上爪尖到黑点的距离。
+const REACH: f64 = 41.8;
+
+#[derive(Clone, Copy)]
+struct Sample {
+    x: f64,
+    y: f64,
+    time: f64,
+}
+
+struct Dash {
+    speed: f64,
+    limit: f64,
+}
+
+pub struct Chase {
+    /// 本屏逻辑坐标和朝向角，零弧度指向观察者。
+    pub x: f32,
+    pub y: f32,
+    pub yaw: f32,
+    scale: f64,
+    /// 保留地面坐标的小数精度，避免高刷下细小步长被像素舍入吞掉。
+    body: (f64, f64),
+    pointer: Sample,
+    history: VecDeque<Sample>,
+    previous: (f64, f64),
+    /// 切换大小时地面坐标原点的累计偏移，足底锚点同步换算。
+    origin: (f64, f64),
+    drag_offset: f64,
+    movement: (f32, f32),
+    look: (f32, f32),
+    heading: f64,
+    angular_speed: f64,
+    turn_sign: f64,
+    /// 倒退行程、绕开指针的方向，以及是否已转身顺着指针走。
+    retreat: f64,
+    sidestep: f64,
+    reversed: bool,
+    /// 静止转身的目标角度和绕爪尖旋转的线速度。
+    facing: Option<(f64, f64)>,
+    dash: Option<Dash>,
+    /// 冲刺中原版将休息计时上限设为 50 毫秒，结束后仍需至少 450 毫秒才能转身。
+    face_after: f64,
+    speed: f64,
+    forward: f64,
+    /// 摇动时的平滑中心（屏幕像素）和中心权重，零表示正常追踪。
+    focus: (f64, f64, f64),
+}
+
+/// 使用最短圆弧跨过正负 π 的接缝。
+fn wrap(angle: f64) -> f64 {
+    angle.sin().atan2(angle.cos())
+}
+
+/// 在两个阈值之间平滑切换预测和退让权重。
+fn smooth(lo: f64, hi: f64, v: f64) -> f64 {
+    let t = ((v - lo) / (hi - lo)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+impl Chase {
+    /// 让前爪在首帧就对准指针，避免进屏时从屏幕原点追过来。
+    pub fn new(x: f32, y: f32, scale: f32) -> Self {
+        let scale = scale as f64;
+        let pointer = Sample {
+            x: x as f64,
+            y: y as f64,
+            time: f64::NEG_INFINITY,
+        };
+        let (px, pz) = (pointer.x / scale, pointer.y / (scale * SIN));
+        let (sin, cos) = (-FRAC_PI_4).sin_cos();
+        let body = (px - REACH * sin, pz - REACH * cos);
+        Self {
+            x: (body.0 * scale) as f32,
+            y: (body.1 * scale * SIN) as f32,
+            yaw: -FRAC_PI_4 as f32,
+            scale,
+            body,
+            pointer,
+            history: VecDeque::new(),
+            previous: (px, pz),
+            origin: (0., 0.),
+            drag_offset: 0.,
+            movement: (0., 0.),
+            look: (0., 0.),
+            heading: -FRAC_PI_4,
+            angular_speed: 0.,
+            turn_sign: 0.,
+            retreat: 0.,
+            sidestep: 0.,
+            reversed: false,
+            facing: None,
+            dash: None,
+            face_after: f64::NEG_INFINITY,
+            speed: 0.,
+            forward: 0.,
+            focus: (0., 0., 0.),
+        }
+    }
+
+    /// 瞬移后按距离设定约 0.3 秒的追赶速度，分开处理加速和接近目标时的减速。
+    fn start_dash(&mut self, excess: f64) {
+        self.dash = Some(Dash {
+            speed: 0.,
+            limit: (excess / 0.3).clamp(500., 9000.),
+        });
+    }
+
+    /// 退出原地动作时保留朝向和最新目标，清除动作之前的转向与指针惯性。
+    pub fn stop(&mut self) {
+        self.history.clear();
+        self.heading = self.yaw as f64;
+        self.angular_speed = 0.;
+        self.turn_sign = 0.;
+        self.retreat = 0.;
+        self.sidestep = 0.;
+        self.reversed = false;
+        self.facing = None;
+        self.dash = None;
+        self.face_after = f64::NEG_INFINITY;
+        self.speed = 0.;
+        self.forward = 0.;
+        self.movement = (0., 0.);
+        self.look = (0., 0.);
+        self.focus.2 = 0.;
+        self.previous = (
+            self.pointer.x / self.scale,
+            self.pointer.y / (self.scale * SIN),
+        );
+        let excess = (self.previous.0 - self.body.0).hypot(self.previous.1 - self.body.1) - REACH;
+        if excess > 30. {
+            self.start_dash(excess);
+        }
+    }
+
+    /// 按单调秒记录本屏指针。长间隔的位置跳变单独冲刺，不能算成持续的高速运动。
+    pub fn moved(&mut self, x: f32, y: f32, now: f64) {
+        let (x, y) = (x as f64, y as f64);
+        let prev = self.pointer;
+        self.pointer = Sample {
+            x,
+            y,
+            time: now.max(prev.time),
+        };
+        self.facing = None;
+        if (x - prev.x).hypot(y - prev.y) > 150. && now - prev.time > 0.07 {
+            let dist = (x / self.scale - self.body.0).hypot(y / (self.scale * SIN) - self.body.1);
+            self.start_dash(dist - REACH);
+            self.history.clear();
+        }
+        self.history.push_back(self.pointer);
+        if self.history.len() > 400 {
+            self.history.drain(..200);
+        }
+    }
+
+    /// 最近 50 毫秒的平均速度；窗口起点插值，超过 120 毫秒的空档不推断移动。
+    fn pointer_velocity(&mut self, now: f64) -> (f64, f64) {
+        let end = self.pointer;
+        let cutoff = now.max(end.time) - 0.05;
+        while self.history.len() > 1 && self.history[1].time <= cutoff {
+            self.history.pop_front();
+        }
+        if self.history.len() < 2 {
+            return (0., 0.);
+        }
+        let mut start = self.history[0];
+        if start.time < cutoff {
+            let next = self.history[1];
+            let gap = next.time - start.time;
+            let t = if gap > 0.12 {
+                1.
+            } else {
+                ((cutoff - start.time) / gap.max(0.001)).clamp(0., 1.)
+            };
+            start.x += (next.x - start.x) * t;
+            start.y += (next.y - start.y) * t;
+        }
+        let unit = 0.05 * self.scale;
+        ((end.x - start.x) / unit, (end.y - start.y) / (unit * SIN))
+    }
+
+    /// 本帧融合手势中心、毛线球偏移后的目标地面坐标。
+    pub fn ground(&self) -> (f32, f32) {
+        (self.previous.0 as f32, self.previous.1 as f32)
+    }
+
+    /// 去掉缩放与透视的身体位置。
+    pub fn body(&self) -> (f32, f32) {
+        (self.body.0 as f32, self.body.1 as f32)
+    }
+
+    /// 脚步使用固定原点，切换大小不触发额外迈步。
+    pub fn foot_origin(&self) -> (f32, f32) {
+        (
+            (self.body.0 - self.origin.0) as f32,
+            (self.body.1 - self.origin.1) as f32,
+        )
+    }
+
+    pub fn velocity(&self) -> (f32, f32) {
+        self.movement
+    }
+    pub fn look_velocity(&self) -> (f32, f32) {
+        self.look
+    }
+    pub fn angular_speed(&self) -> f32 {
+        self.angular_speed as f32
+    }
+    pub fn speed(&self) -> f32 {
+        self.speed as f32
+    }
+    pub fn forward(&self) -> f32 {
+        self.forward as f32
+    }
+    pub fn turning(&self) -> bool {
+        self.facing.is_some()
+    }
+    pub fn dashing(&self) -> bool {
+        self.dash.is_some()
+    }
+
+    /// 冲刺中延后拍击，剩余行程不足 70 毫秒时允许抬爪。
+    pub fn can_hit(&self) -> bool {
+        self.dash.as_ref().is_none_or(|dash| {
+            let dx = self.pointer.x / self.scale - self.body.0;
+            let dz = (self.pointer.y + self.drag_offset) / (self.scale * SIN) - self.body.1;
+            (dx.hypot(dz) - REACH) / dash.speed.max(1.) < 0.07
+        })
+    }
+
+    /// 慢速翻滚时侧向展示，滚动中若指针移动则恢复追赶。
+    pub fn face_roll(&mut self) {
+        self.facing = if !self.dashing() && self.speed < 20. {
+            let sign = if self.yaw.sin() > 0. { 1. } else { -1. };
+            Some((sign * 65f64.to_radians(), 260.))
+        } else {
+            None
+        };
+    }
+
+    /// 喵叫前半段若背对观察者，向可见的一侧转头和转身。
+    pub fn face_meow(&mut self, width: f32, height: f32) {
+        if self.yaw.cos() < 0.45 && self.facing.is_none() && self.dash.is_none() {
+            self.facing = Some((self.resting_angle(width as f64, height as f64), 330.));
+        }
+    }
+
+    pub fn cancel_turn(&mut self) {
+        self.facing = None;
+    }
+
+    /// 拖动时目标从指针逐渐移向球底，放开后按同一时间常数回到指针。
+    pub fn set_drag_offset(&mut self, dy: f32, dt: f32) {
+        self.drag_offset += (dy as f64 - self.drag_offset) * (1. - (-(dt as f64) / 0.06).exp());
+    }
+
+    /// 缩放以指针为支点，身体、插值起点和足底锁定坐标同步移动。
+    fn resize(&mut self, scale: f64) {
+        if scale == self.scale {
+            return;
+        }
+        let dx = self.pointer.x / scale - self.pointer.x / self.scale;
+        let dz = self.pointer.y / (scale * SIN) - self.pointer.y / (self.scale * SIN);
+        self.origin.0 += dx;
+        self.origin.1 += dz;
+        self.body.0 += dx;
+        self.body.1 += dz;
+        self.previous.0 += dx;
+        self.previous.1 += dz;
+        self.scale = scale;
+    }
+
+    /// 原地动作期间仍跟踪指针并衰减惯性，结束时从最新坐标继续追赶。
+    pub fn freeze(&mut self, dt: f32, now: f64, scale: f32) {
+        let dt = dt as f64;
+        self.resize(scale as f64);
+        let (cx, cy, weight) = self.focus;
+        let (x, y) = (self.pointer.x, self.pointer.y + self.drag_offset);
+        self.previous = (
+            (x + (cx - x) * weight) / self.scale,
+            (y + (cy - y) * weight) / (self.scale * SIN),
+        );
+        let (vx, vz) = self.pointer_velocity(now);
+        self.look = ((vx * (1. - weight)) as f32, (vz * (1. - weight)) as f32);
+        self.x = (self.body.0 * self.scale) as f32;
+        self.y = (self.body.1 * self.scale * SIN) as f32;
+        self.movement = (0., 0.);
+        self.forward = 0.;
+        self.angular_speed *= (-dt / 0.05).exp();
+        self.speed *= (-dt / 0.045).exp();
+    }
+
+    /// 休息时选择面向观察者的角度，同时尽量让头和身体留在屏幕内。
+    fn resting_angle(&self, width: f64, height: f64) -> f64 {
+        let yaw = self.yaw as f64;
+        let penalty = |angle: f64| {
+            let x = self.pointer.x / self.scale - REACH * angle.sin();
+            let y = self.pointer.y / self.scale - REACH * angle.cos() * SIN;
+            let side = (20. - x).max(x - width / self.scale + 20.).max(0.);
+            0.06 * side
+                + if y > 60. && y < height / self.scale {
+                    0.
+                } else {
+                    50.
+                }
+        };
+        if yaw > -1.35 && yaw < -0.5 && penalty(yaw) == 0. {
+            return yaw;
+        }
+        let mut best = (f64::INFINITY, yaw);
+        for i in -20..=20 {
+            let angle = i as f64 * PI / 20.;
+            let score = wrap(angle - yaw).abs()
+                + 3. * wrap(angle - angle.clamp(-1.1, -0.75)).abs()
+                + penalty(angle);
+            if score < best.0 {
+                best = (score, angle);
+            }
+        }
+        best.1
+    }
+
+    /// 摇动时逐渐瞄准中点，撒娇时锁定中心，避免在两端来回冲刺。
+    pub fn focus(&mut self, center: Option<(f32, f32)>, locked: bool, dt: f32) {
+        let (x, y, weight) = &mut self.focus;
+        let dt = dt as f64;
+        if let Some((cx, cy)) = center {
+            let t = if *weight < 0.02 || locked {
+                1.
+            } else {
+                1. - (-dt / 0.1).exp()
+            };
+            *x += (cx as f64 - *x) * t;
+            *y += (cy as f64 - *y) * t;
+        }
+        *weight = if locked {
+            1.
+        } else {
+            let goal = if center.is_some() { 1. } else { 0. };
+            goal + (*weight - goal) * (-dt / 0.05).exp()
+        };
+        if *weight < 0.003 {
+            *weight = 0.;
+        }
+    }
+
+    /// 以秒为步长追赶指针，返回按朝向修正的地面速度，供走跑状态切换。
+    pub fn advance(
+        &mut self,
+        dt: f32,
+        now: f64,
+        width: f32,
+        height: f32,
+        scale: f32,
+        resting: bool,
+    ) -> f32 {
+        // 1. 缩放以指针为支点，同时平移插值起点，避免把缩放当成一次鼠标跳变。
+        let dt = (dt as f64).clamp(0.0001, 0.05);
+        let scale = scale as f64;
+        let mut target = (
+            self.pointer.x.clamp(0., width as f64) / scale,
+            (self.pointer.y.clamp(0., height as f64) + self.drag_offset) / (scale * SIN),
+        );
+        self.resize(scale);
+        if self.dash.is_some() {
+            self.face_after = now + 0.45;
+        }
+        if resting && self.facing.is_none() && now > self.face_after && self.focus.2 == 0. {
+            let angle = self.resting_angle(width as f64, height as f64);
+            if wrap(angle - self.yaw as f64).abs() > 0.25 {
+                self.facing = Some((angle, 95.));
+            }
+        }
+        if self
+            .facing
+            .is_some_and(|(a, _)| wrap(a - self.yaw as f64).abs() < 0.03)
+        {
+            self.facing = None;
+        }
+        // 2. 在两个渲染帧之间插值指针，每个子步最多 6 毫秒，稳定转向弹簧。
+        let mut velocity = self.pointer_velocity(now);
+        let (cx, cy, weight) = self.focus;
+        if weight > 0. {
+            target.0 += (cx / scale - target.0) * weight;
+            target.1 += (cy / (scale * SIN) - target.1) * weight;
+            velocity.0 *= 1. - weight;
+            velocity.1 *= 1. - weight;
+        }
+        self.look = (velocity.0 as f32, velocity.1 as f32);
+        let start = self.body;
+        let steps = (dt / 0.006).ceil() as usize;
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let x = self.previous.0 + (target.0 - self.previous.0) * t;
+            let z = self.previous.1 + (target.1 - self.previous.1) * t;
+            self.step(dt / steps as f64, x, z, velocity);
+        }
+        self.previous = target;
+        self.x = (self.body.0 * scale) as f32;
+        self.y = (self.body.1 * scale * SIN) as f32;
+        // 3. 横移只部分计入步态，短暂急停靠 45 毫秒的惯性收步。
+        let (sin, cos) = (self.yaw as f64).sin_cos();
+        let vx = (self.body.0 - start.0) / dt;
+        let vz = (self.body.1 - start.1) / dt;
+        self.movement = (vx as f32, vz as f32);
+        let forward = vx * sin + vz * cos;
+        self.forward = if forward.abs() > 0.4 * vx.hypot(vz) {
+            forward
+        } else {
+            0.
+        };
+        let speed = forward.hypot(0.45 * (vx * cos - vz * sin));
+        self.speed += (speed - self.speed) * (1. - (-dt / 0.045).exp());
+        (self.speed * sin.hypot(cos * 0.72)) as f32
+    }
+
+    /// 预测指针去向，积分朝向和身体位置。地面纵轴对应屏幕向下方向。
+    fn step(&mut self, dt: f64, x: f64, z: f64, (vx, vz): (f64, f64)) {
+        let dx = x - self.body.0;
+        let dz = z - self.body.1;
+        let distance = dx.hypot(dz);
+        let speed = vx.hypot(vz * DEPTH);
+        // 1. 连续倒退后才调头，速度降下或指针回到前方时恢复普通预测。
+        let focus = self.focus.2;
+        if self.retreat > 7. && speed > 110. && focus == 0. && self.facing.is_none() {
+            self.reversed = true;
+        }
+        if speed < 70. || focus > 0. || dx * vx + dz * vz > 0.3 * REACH * vx.hypot(vz) {
+            self.reversed = false;
+        }
+        let ease = smooth(150., 420., speed);
+        let lead = ((0.045 + 0.07 * ease) * (1. - focus)).min(1.6 * REACH / vx.hypot(vz));
+        let ahead = (dx + vx * lead, dz + vz * lead);
+        if let Some((angle, rate)) = self.facing {
+            let limit = rate / REACH * dt;
+            self.heading = wrap(self.heading + wrap(angle - self.heading).clamp(-limit, limit));
+        } else if self.reversed {
+            self.heading = vx.atan2(vz);
+        } else if focus < 0.3 && ahead.0.hypot(ahead.1) > (0.45 - 0.25 * ease) * REACH {
+            self.heading = ahead.0.atan2(ahead.1);
+        }
+        // 2. 近乎反向时保持之前的旋转方向，防止左右来回抖动。
+        let yaw = self.yaw as f64;
+        let mut turn = wrap(self.heading - yaw);
+        if turn.abs() > 2.6 && self.turn_sign == 0. {
+            self.turn_sign = if yaw.sin() > 0. { -1. } else { 1. };
+        }
+        if turn.abs() > 2.4 && self.turn_sign != 0. && turn.signum() != self.turn_sign {
+            turn += TAU * self.turn_sign;
+        } else {
+            self.turn_sign = if turn.abs() > 0.6 { turn.signum() } else { 0. };
+        }
+        let acceleration = 21. * 21. * turn - 42. * self.angular_speed;
+        self.angular_speed = (self.angular_speed + acceleration * dt).clamp(-17., 17.);
+        let yaw = wrap(yaw + self.angular_speed * dt);
+        self.yaw = yaw as f32;
+        let (sin, cos) = yaw.sin_cos();
+
+        // 3. 休息时绕指针转身；平时追到爪尖可及距离，突跳时按冲刺速度刹车。
+        if self.facing.is_some() {
+            let (u, v) = (dx - REACH * sin, dz - REACH * cos);
+            let t = (700. * dt / u.hypot(v)).min(1.);
+            self.body.0 += u * t;
+            self.body.1 += v * t;
+            return;
+        }
+        if distance > REACH {
+            let excess = distance - REACH;
+            let remaining = if let Some(dash) = &mut self.dash {
+                dash.limit = dash.limit.max(excess / 0.35);
+                dash.speed = (dash.speed + dash.limit / 0.07 * dt)
+                    .min(dash.limit)
+                    .min(excess / 0.055 + 40.);
+                let remaining = (excess - dash.speed * dt).max(0.);
+                if remaining < 5. {
+                    self.dash = None;
+                }
+                remaining
+            } else {
+                (excess * (-dt / 0.026).exp()).min(34.)
+            };
+            self.body.0 += dx / distance * (excess - remaining);
+            self.body.1 += dz / distance * (excess - remaining);
+        } else {
+            self.dash = None;
+        }
+        if self.dash.is_some() {
+            return;
+        }
+
+        // 4. 鼠标移到身体下方时退让并侧移，留出前爪的活动空间。
+        let dx = x - self.body.0;
+        let dz = z - self.body.1;
+        let distance = dx.hypot(dz);
+        let alignment = if distance < 0.45 * REACH {
+            1.
+        } else {
+            smooth(-0.1, 0.7, (dx * sin + dz * cos) / distance)
+        };
+        let (u, v) = (dx - REACH * sin, dz - REACH * cos);
+        let gap = u.hypot(v);
+        let retreat = smooth(4., 13., self.retreat) * (1. - smooth(95., 125., speed));
+        let forward = vx * sin + vz * cos;
+        if gap > 1e-6 {
+            let limit = 200. * gap / u.hypot(v * DEPTH)
+                * alignment
+                * (1. - 0.92 * smooth(260., 700., speed))
+                * if distance < REACH + 0.5 { 1. } else { 0.4 }
+                * if self.reversed { 0.15 } else { 1. };
+            let step = (1. - 0.85 * retreat * smooth(4., 25., -forward))
+                * (gap * (1. - (-dt / 0.06).exp())).min(limit * dt);
+            self.body.0 += u / gap * step;
+            self.body.1 += v / gap * step;
+        }
+        if forward < -4. {
+            self.retreat = (self.retreat - forward * dt * sin.hypot(cos * DEPTH)).min(60.);
+            let lateral = vx * cos - vz * sin;
+            if lateral.abs() > 0.3 * speed {
+                if self.retreat < 10. {
+                    self.sidestep = -lateral.signum();
+                }
+            } else if self.sidestep == 0. {
+                self.sidestep = if sin > 0. { 1. } else { -1. };
+            }
+            let step = (5.5 * retreat * -forward).min(430.) * dt * self.sidestep;
+            self.body.0 += cos * step;
+            self.body.1 -= sin * step;
+        } else {
+            self.retreat = (self.retreat - (40. + forward.max(0.)) * dt).max(0.);
+            if self.retreat == 0. {
+                self.sidestep = 0.;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{gait::Gait, rig::Clip};
+
+    #[test]
+    fn chase_and_brake_match_original_controller() {
+        // 原版 2560×1600 桌面，以 1200 px/s 向右移动 0.4 秒，随后急停。
+        for (hz, moving, braked) in [(60, 1620.904, 1647.214), (240, 1620.897, 1647.205)] {
+            let mut c = Chase::new(1200., 700., 0.78);
+            let dt = 1. / hz as f32;
+            for i in 0..=hz * 3 / 2 {
+                let now = i as f64 / hz as f64;
+                if i == 0 || (i > hz && i <= hz * 7 / 5) {
+                    let x = 1200. + (now - 1.).max(0.) * 1200.;
+                    c.moved(x as f32, 700., now);
+                }
+                let speed = c.advance(dt, now, 2560., 1600., 0.78, now > 0.5 && now <= 1.);
+                if i == hz * 7 / 5 {
+                    assert!((c.x - moving).abs() < 0.01);
+                    assert!((speed - 1534.).abs() < 1.);
+                    assert!((Gait::default().rate(Clip::Run, 0.4, &c) - 2.7).abs() < 0.001);
+                }
+            }
+            assert!((c.x - braked).abs() < 0.01);
+            assert!((c.y - 700.).abs() < 0.1);
+        }
+    }
+
+    #[test]
+    fn resume_from_spin_accelerates_from_current_position() {
+        let mut c = Chase::new(500., 500., 0.78);
+        c.moved(540., 460., 0.1);
+        c.advance(1. / 60., 0.1, 1600., 900., 0.78, false);
+        let before = (c.x, c.y);
+        c.moved(1200., 470., 1.);
+        c.yaw = 0.;
+        c.stop();
+        assert_eq!((c.x, c.y, c.yaw), (before.0, before.1, 0.));
+        assert_eq!(Gait::default().rate(Clip::Walk, 0., &c), 0.);
+        c.advance(1. / 60., 1.1, 1600., 900., 0.78, false);
+        assert!((0.1..20.).contains(&(c.x - before.0)));
+        assert!(c.yaw > 0.);
+    }
+}

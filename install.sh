@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# Build and install CatCursor (Linux port) into ~/.local (override with PREFIX).
+# 用户目录安装，KWin 插件仍单独构建。
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 prefix="${PREFIX:-$HOME/.local}"
 
-cmake -S "$here" -B "$here/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
-ninja -C "$here/build"
+cargo build --release --locked --manifest-path "$here/Cargo.toml" --target-dir "$here/target"
 
-install -Dm755 "$here/build/catcursor" "$prefix/bin/catcursor"
+install -Dm755 "$here/target/release/catcursor" "$prefix/bin/catcursor"
 install -Dm644 "$here/dist/io.github.catcursor.desktop" \
     "$prefix/share/applications/io.github.catcursor.desktop"
 install -Dm644 "$here/icons/AppIcon.png" \

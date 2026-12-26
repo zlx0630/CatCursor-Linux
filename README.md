@@ -1,123 +1,93 @@
 # 猫猫光标 · Linux 版
 
-[SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor)（macOS 菜单栏 / Windows 托盘里的猫猫光标）的 Linux 移植。
-小猫追着鼠标（红点）跑，点击时挥爪，拖动时推毛线球，停久了会坐下、趴下、最后睡着。
+[SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor) 的 Linux 移植。猫会跟着带细白边的黑点走、跑，保持一段距离，点击时靠近挥爪，拖动时推毛线球，滚动时翻滚，静止后坐下、趴下和睡觉。启动、恢复或跨屏创建新图层时，猫会坐下，额头的等待指示器转一圈（约 0.8 秒）。点击、拖动和滚轮可立即打断。托盘可切换黑猫或橘猫、三档大小、低占用模式、系统箭头及暂停状态。
 
-只在本机处理鼠标位置 / 点击 / 滚轮，用于动画显示，不保存也不上传。
+主程序用 Rust 实现，直接向桌面提交透明像素缓冲区，运行时无需 QtWebEngine、浏览器或 Node.js。KDE 上的可选 KWin 特效仍使用 C++。鼠标事件用于本地动画，应用不保存或上传输入记录。
 
-## 支持范围
+## 构建和安装
 
-| 桌面 | 状态 |
+需要近期的稳定版 Rust、Cargo 和系统链接器。首次构建需要下载 Cargo 依赖。Arch / Manjaro 可用 `sudo pacman -S --needed base-devel rust`，已有 rustup 环境可直接使用现有工具链。
+
+```bash
+cargo build --release --locked
+./target/release/catcursor
+```
+
+安装时默认写入 `~/.local/bin` 和 `~/.local/share`，可用 `PREFIX` 指定安装前缀。确保安装的 bin 目录在桌面会话的 PATH 中。已经运行的实例请从托盘退出后再启动新版。
+
+```bash
+./install.sh
+# 如需同时启用登录自启，改用下面的命令
+./install.sh --autostart
+```
+
+保留原有 `~/.config/catcursor/catcursor.conf` 的设置和 `io.github.catcursor.desktop` 启动项。启动时可加 `--low-power` 临时启用低占用模式。活动时跟随显示器刷新率，低占用模式上限 60 FPS，静止待机和坐姿降至 30 FPS，睡眠上限 12 FPS。黑点随指针独立更新。
+
+## 桌面支持
+
+| 会话 | 指针和显示 |
 | --- | --- |
-| KDE Plasma 6 · Wayland（KWin） | **主要目标**，已实测（Plasma 6.8 / Qt 6.12 / KWin 6.8） |
-| X11（任意 WM） | 有实现（`QCursor` 取位置），未在本机实测 |
-| GNOME / Hyprland / Sway 等 Wayland 合成器 | 不支持：拿不到全局指针位置 |
+| KDE Plasma 6 / Wayland | 通过 KWin 获取全局指针位置。使用 layer-shell 和 xdg-output，空输入区域保证点击穿透。 |
+| X11 | 通过 X11 根窗口查询指针，需要合成器、32 位 ARGB、Shape 和 RandR。系统箭头保留。 |
+| 其他 Wayland 桌面 | 缺少 KWin 全局坐标接口，暂不支持。 |
 
-## 实现方式
+### KWin 可选插件
 
-上游把渲染做成纯 Canvas 2D 的 `cat.js` / `yarn.js`，宿主是原生外壳（macOS WKWebView / Windows WebView2）。
-Linux 版**直接复用上游渲染代码**（`web/cat.js`、`web/yarn.js` 原封不动，`web/desktop.js` 做了最小改动），外壳换成：
+已有同版本的 `kwin_effect_catcursor` 可直接复用。未安装时使用 KWin 脚本每 16 毫秒查询位置，保留系统箭头。插件通过 D-Bus 推送指针位置，并允许只显示黑点。插件心跳中断时主程序会退回脚本。
 
-- **Qt 6 + QtWebEngine + LayerShellQt**：每个输出一块**透明、点击穿透、Overlay 层**的 layer-shell 窗口。
-  窗口只有一个小方块（≤700×700）而不是全屏，跟着猫移动，避免全屏透明表面的合成开销。
-- **红点**：用独立的 48×48 原生 QML 小窗口贴在指针上（上游是原生 NSView / WinForms 绘制的）。
-  注意：KWin 对 layer-shell 表面的 **margin 是以 work area（输出减去面板占用的区域）为原点**的（本机 workArea 原点 (6,43)），
-  普通 `exclusiveZone=0` 会让所有覆盖层窗口整体偏移面板高度 → 红点不在真指针上、点击看似“落在猫头”。必须 `setExclusiveZone(-1)`
-  （overlay 层忽略独占区），margin 才以输出左上角为原点。
-- **指针位置**：Wayland 没有公开的全局指针坐标。装了 `kwin-effect` 插件时由插件在 KWin 内监听 `Cursor::posChanged`，
-  事件驱动地推 D-Bus 信号（`/catcursor org.catcursor.PointerBridge.Pos`，无轮询，红点跟手）；插件不在时退回运行时加载的
-  KWin 脚本轮询 `workspace.cursorPos` 每 16ms 推一次（实测滞后 ~20–30ms；脚本在本进程停止应答约 5 秒后自卸载，不会残留）。
-- **点击 / 拖动 / 滚轮**：从 `/dev/input/event*` 直接读鼠标按键和滚轮（需要权限，见下），
-  拖动/毛线球的判定逻辑与上游一致（左键按下 + 位移 ≥ 3 px）。
-- **隐藏系统箭头 + 事件驱动指针流**（可选，KWin 特效插件 `kwin-effect/`）：CatCursor 运行时经 KWin 的 Effects D-Bus 接口按需 `loadEffect("kwin_effect_catcursor")`；插件靠心跳文件决定光标隐/显（不修改 kwinrc、不碰光标主题），并用 `Cursor::posChanged` 事件推送指针坐标。
-- **托盘菜单**（`QSystemTrayIcon`）：暂停/恢复、低占用模式（60 帧）、只剩红点（隐藏系统箭头）、黑猫/橘猫、小/中/大、退出。设置存在 `~/.config/catcursor/catcursor.conf`。
-
-## 与上游的差异 / 已知限制
-
-1. **隐藏系统箭头靠可选的 KWin 特效插件**（`kwin-effect/`，默认启用）。Wayland 协议没有“客户端隐藏硬件指针”的接口，只能让 KWin 自己隐藏：CatCursor 每 0.5 s 刷新心跳文件 `$XDG_RUNTIME_DIR/catcursor-hide-cursor`，插件看到文件新鲜（≤2 s）就调用 `effects->hideCursor()`（KWin 的隐藏计数器，不碰光标主题）；暂停、退出、甚至崩溃（心跳过期 2 s）都会自动把箭头还回来。托盘有「只剩红点（隐藏系统箭头）」开关。**没装插件也能用**，只是箭头和红点并存。插件是配对的 C++ ABI，KWin 升级后要重编（`kwin-effect/install.sh`）。
-2. **点击/滚轮动画需要读 `/dev/input`**（只用位置和按钮状态，不读键盘内容）。默认无权限，见「权限」。
-3. **触摸板轻触（tap-to-click）不触发挥爪**：libinput 在合成器里生成点击，不出现在 evdev 事件里；按触摸板实体键可以。
-4. 上游的「始终保留系统指针」「远程输入检测（向日葵/UU/TeamViewer）」在 Linux 没有对应需求，未移植。
-5. 渲染在 Chromium 里跑，常驻内存约 **400 MB**（与同类 QtWebEngine 透明覆盖层一致），不是轻量实现。
-6. 触屏、多指手势、多显示器热插拔未验证（每个输出首次进入时才创建覆盖层）。
-
-## 实测数据（本机：2560×1600@60Hz，Mesa/NVIDIA，Plasma 6.8 Wayland）
-
-| 状态 | CPU（单核百分比） |
-| --- | --- |
-| 猫清醒 / 追指针（60 fps） | ≈ 36 %（渲染进程 ~27 %，Qt 主进程 ~9 %） |
-| 猫睡着（自动降到 12 fps） | ≈ 11 % |
-| 每帧 JS 绘制耗时 | ≈ 2.5–3 ms |
-
-默认让 Chromium 走软件合成（`--disable-gpu`）：本机 NVIDIA+Wayland 下硬件路径会回退到进程内 Vulkan，主进程 CPU 从 9 % 涨到 19 %。
-可用 `QTWEBENGINE_CHROMIUM_FLAGS` 覆盖。
-
-## 构建依赖（Arch / Manjaro）
+Arch / Manjaro 上构建插件需要 CMake、Ninja、curl、Qt 6、KF6 Config、CoreAddons 和当前版本的 KWin。下列脚本按 `kwin_wayland --version` 下载同版本源码作为头文件，链接系统 libkwin，使用 pkexec 安装到系统插件目录。
 
 ```bash
-sudo pacman -S --needed base-devel cmake ninja qt6-base qt6-declarative qt6-webengine qt6-webchannel layer-shell-qt
+./kwin-effect/install.sh
 ```
 
-Debian/Ubuntu 对应包：`qt6-base-dev qt6-declarative-dev qt6-webengine-dev libqt6webchannel6-dev qt6-wayland layer-shell-qt-dev`（包名以发行版为准）。
+插件依赖 KWin 的 C++ ABI，KWin 升级后需要重新构建。已加载的同名二进制可能被 KWin 缓存，替换后可注销再登录。主程序按需加载插件，不改 kwinrc 或光标主题。插件会留在 KWin 进程中，继续通过会话总线发送坐标。主程序只在替代指针已提交且插件坐标流有效时刷新 `$XDG_RUNTIME_DIR/catcursor-hide-cursor`。暂停或正常退出会清除心跳，异常退出后插件约 2 秒恢复系统箭头。
 
-## 构建与安装
+### 转晕和撒娇
 
-```bash
-./install.sh              # 构建并安装到 ~/.local/bin/catcursor + .desktop + 图标
-./install.sh --autostart  # 同时写入 ~/.config/autostart 开机自启
-```
+在同一屏幕内松开鼠标按键，快速连续画两三圈，或来回大幅甩动鼠标，猫会原地转圈、冒星星、晕倒，再爬起来追黑点。动作持续约 3.6 秒，期间黑点仍跟随鼠标，点击、滚轮和音量变化不会打断。恢复后有 1.2 秒冷却时间。
 
-只构建不安装：`cmake -S . -B build -G Ninja && ninja -C build`，产物 `build/catcursor`。
+小幅、均匀地来回轻摇会触发撒娇，出现爱心和呼噜波纹。把鼠标移开可提前结束撒娇。
 
-### 隐藏系统箭头（可选 KWin 特效）
+### 点击和滚轮
 
-```bash
-./kwin-effect/install.sh    # 按当前运行中的 KWin 版本拉源码编插件，pkexec 装到 /usr/lib/qt6/plugins/kwin/effects/plugins/
-```
-
-Arch/Manjaro 的 kwin 包不带开发头文件，所以 `build.sh` 会按 `kwin_wayland --version`（6.8.4）从 download.kde.org 取**同版本**源码到 `~/.cache/catcursor-kwin-effect/` 只拿头文件，插件链接系统 `libkwin.so`。
-插件通过 `pluginId` 命名为 `kwin_effect_catcursor`，效果工厂 IID 必须与 KWin 版本一致（`org.kde.kwin.EffectPluginFactory6.8.4`），KWin 升级后重跑 `kwin-effect/install.sh` 即可。卸载：删掉那个 `.so`。
-
-开发注意：KWin 进程内 Qt 会按**文件路径**缓存已加载过的插件二进制/元数据，热替换同名 `.so` 后 `unloadEffect`+`loadEffect` 仍会跑旧代码——改插件后要么换文件名测试、要么注销重登（或重启会话）后再用同名文件。
-
-验证（本机实测过）：
-
-- 启动应用 → 日志 `KWin cursor-hide effect active`，`journalctl --user _COMM=kwin_wayland` 出现 `cursor hidden (CatCursor is running)`；
-- 暂停 / 干净退出 → 心跳文件被删 → `cursor shown`；
-- `kill -9` 应用 → 2 s 内心跳过期 → `cursor shown`（崩溃不会把光标弄丢）。
-
-调试：`CATCURSOR_DEBUG=1 catcursor` 会在 journal 里输出帧率/绘制耗时（`journalctl --user -f | grep catcursor`）。
-
-## 权限（点击/滚轮动画）
-
-默认只有指针跟随和睡觉。要触发点击挥爪、拖动毛线球、滚轮反应，需要让当前会话能读鼠标事件：
+没有鼠标设备读取权限时仍可跟随和睡觉。启用挥爪、毛线球和滚轮动画时，可将仓库里的 udev 规则装到系统，给当前活动会话授予鼠标和触摸板事件读取权限。
 
 ```bash
 sudo cp dist/70-catcursor-input.rules /etc/udev/rules.d/
-sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=input
 ```
 
-规则只是给鼠标/触摸板设备加 `uaccess` 标签（systemd-logind 授予当前活动会话用户读权限，不需要重启/重新登录、不影响其他用户）。
-不想改 udev 规则的话，`sudo usermod -aG input $USER` 后重新登录也可（权限范围更大，不推荐）。
+应用会重新探测新设备和权限变更。触摸板轻触由 libinput 合成，通常不会产生 evdev 鼠标键事件。左键、右键和中键分别触发左爪、右爪和双爪拍击。走跑中可以挥爪和连击，远距离冲刺时先靠近目标再拍。按住左键并移动至少 3 个逻辑像素会进入拖拽。猫追上毛线球后用双爪抓住，放开时球会按松手速度滚动、反弹并淡出。
 
-启动日志里 `no readable /dev/input/event* mouse devices` 就说明权限还没到位。
+### 音量动画
 
-## 目录结构
+默认音频输出的音量或静音状态改变时，猫会张嘴并显示 MEOW! 气泡和音符，持续约 1.1 秒。连续调节时动画会延续。动画不播放声音，不读取键盘或音频内容。暂停和拖动毛线球时不触发。
 
+需要 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务，以及支持 `get-default-sink` 的 `pactl`（Arch / Manjaro 为 `libpulse`，Debian / Ubuntu 为 `pulseaudio-utils`）。后台通过 `pactl subscribe` 接收通知，合并 80 毫秒内的输出变化。初次采样和切换设备只记录当前状态。缺少命令时其他动画仍可用，音频服务中断后每 5 秒重试连接。
+
+## 实现和验证
+
+- `src/main.rs` 处理单实例、输入队列、跨屏切换和绘制调度。只保留当前屏幕的猫、黑点和毛线球图层。
+- `src/input/`、`kwin/position.js` 和 `kwin-effect/` 负责鼠标按键、滚轮、音量通知及指针坐标。脚本只用于 KWin 回退。
+- `src/display/` 实现 Wayland 和 X11。Wayland 图层的独占区域设为 -1，避免桌面面板引入坐标偏移。
+- `src/gesture.rs` 识别折返和快速画圈，`src/chase.rs` 计算速度预测、转身和急停。
+- `src/motion.rs` 调度基础动作和过渡，`src/layers.rs` 叠加拍击、抓球、发声、视线和身体惯性，`src/gait.rs` 处理步幅、腾空、落爪与补步。
+- `src/rig.rs` 和 `src/rig/solve.rs` 在每帧混合局部姿态后求解三维关节。`src/paint.rs` 和 `src/paint/face.rs` 使用 tiny-skia 绘制。轮廓、遮挡细边、阴影和条纹与原版 Canvas 仍有细微差异。
+- `src/yarn.rs` 计算毛线球旋转、尾线、反弹与淡出。`src/tray.rs` 管理托盘和用户偏好。
+
+`assets/cat.rig` 包含 16 个动作的局部姿态和左右挥爪各一组侧身样本。走跑每周期 288 段，挥爪每周期 100 段，其他动作每秒至少 120 段，运行时插值。仅在更新上游骨架资源时需要 Node.js 执行 `node tools/export-rig.cjs`。仓库保留上游 `web/cat.js` 作为导出源，`web/yarn.js` 作为物理轨迹对照。两个 JS 文件均不参与主程序构建和运行。
+
+```bash
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+CATCURSOR_DEBUG=1 ./target/release/catcursor
 ```
-src/main.cpp        应用、托盘、指针状态机（移植自 main.swift 的 move()/menu()）
-src/overlay.*       layer-shell 透明窗口（Canvas 视图 + 红点小窗）、WebChannel 桥
-src/input.*         evdev 读鼠标按键/滚轮 + KWin 脚本推送指针坐标（X11 走 QCursor 轮询）
-kwin/position.js    注入 KWin 的指针位置脚本
-qml/Overlay.qml     承载上游页面的 WebEngineView 窗口
-qml/Laser.qml       红点（24 px 同心圆）
-web/cat.js, yarn.js 上游渲染代码（MIT，未改动）
-web/desktop.js      上游宿主胶水，改为小视口 / 世界坐标由原生提供
-web/glue.js         QWebChannel 胶水（替代 webkit.messageHandlers）
-kwin-effect/        隐藏系统箭头的 KWin 特效插件（build.sh 按本机 KWin 版本取头文件编译）
-dist/               .desktop、udev 规则
-```
+
+鼠标悬停在托盘图标上可查看帧率、最慢帧间隔和平均绘制耗时。每个统计周期先预热 0.5 秒，再采集约 3 秒。调试模式会记录动作切换，并约每 3 秒在标准错误输出当前动作及该时间段的平均绘制帧率。检查睡眠帧率时等待完整的睡眠采样周期。
 
 ## 许可
 
-MIT（见 `LICENSE`）。`web/cat.js`、`web/yarn.js` 及其衍生改动来自 [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor)（MIT）。
+MIT，见 [LICENSE](LICENSE)。猫咪关节数据、原始动画和毛线球算法来自 [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor)（MIT）。
