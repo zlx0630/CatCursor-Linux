@@ -1,0 +1,11 @@
+# CatCursor: allow the active local session to read mouse/touchpad events.
+# Needed for the click (paw swipe) and wheel animations. Without it the cat
+# still follows the pointer and sleeps, but buttons are not visible to the app.
+#
+# Install:
+#   sudo cp 70-catcursor-input.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input
+#
+# (Alternative: add yourself to the input group and log in again.)
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHPAD}=="1", TAG+="uaccess"

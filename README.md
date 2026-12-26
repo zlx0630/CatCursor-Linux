@@ -1,0 +1,100 @@
+# 猫猫光标 · Linux 版
+
+[SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor)（macOS 菜单栏 / Windows 托盘里的猫猫光标）的 Linux 移植。
+小猫追着鼠标（红点）跑，点击时挥爪，拖动时推毛线球，停久了会坐下、趴下、最后睡着。
+
+只在本机处理鼠标位置 / 点击 / 滚轮，用于动画显示，不保存也不上传。
+
+## 支持范围
+
+| 桌面 | 状态 |
+| --- | --- |
+| KDE Plasma 6 · Wayland（KWin） | **主要目标**，已实测（Plasma 6.8 / Qt 6.12 / KWin 6.8） |
+| X11（任意 WM） | 有实现（`QCursor` 取位置），未在本机实测 |
+| GNOME / Hyprland / Sway 等 Wayland 合成器 | 不支持：拿不到全局指针位置 |
+
+## 实现方式
+
+上游把渲染做成纯 Canvas 2D 的 `cat.js` / `yarn.js`，宿主是原生外壳（macOS WKWebView / Windows WebView2）。
+Linux 版**直接复用上游渲染代码**（`web/cat.js`、`web/yarn.js` 原封不动，`web/desktop.js` 做了最小改动），外壳换成：
+
+- **Qt 6 + QtWebEngine + LayerShellQt**：每个输出一块**透明、点击穿透、Overlay 层**的 layer-shell 窗口。
+  窗口只有一个小方块（≤700×700）而不是全屏，跟着猫移动，避免全屏透明表面的合成开销。
+- **红点**：用独立的 48×48 原生 QML 小窗口贴在指针上（上游是原生 NSView / WinForms 绘制的）。
+- **指针位置**：Wayland 没有公开的全局指针坐标。在 KDE 上通过运行时加载的 KWin 脚本轮询 `workspace.cursorPos`，
+  用 D-Bus 推给本进程（KWin 脚本在本进程停止应答约 5 秒后自卸载，不会残留）。
+- **点击 / 拖动 / 滚轮**：从 `/dev/input/event*` 直接读鼠标按键和滚轮（需要权限，见下），
+  拖动/毛线球的判定逻辑与上游一致（左键按下 + 位移 ≥ 3 px）。
+- **托盘菜单**（`QSystemTrayIcon`）：暂停/恢复、低占用模式（60 帧）、黑猫/橘猫、小/中/大、退出。设置存在 `~/.config/catcursor/catcursor.conf`。
+
+## 与上游的差异 / 已知限制
+
+1. **不能隐藏系统箭头**。Wayland 下客户端无法隐藏硬件指针，所以红点会画在箭头旁边/下面（红点中心就是点击位置）。X11 下同理未实现。
+2. **点击/滚轮动画需要读 `/dev/input`**（只用位置和按钮状态，不读键盘内容）。默认无权限，见「权限」。
+3. **触摸板轻触（tap-to-click）不触发挥爪**：libinput 在合成器里生成点击，不出现在 evdev 事件里；按触摸板实体键可以。
+4. 上游的「始终保留系统指针」「远程输入检测（向日葵/UU/TeamViewer）」在 Linux 没有对应需求，未移植。
+5. 渲染在 Chromium 里跑，常驻内存约 **400 MB**（与同类 QtWebEngine 透明覆盖层一致），不是轻量实现。
+6. 触屏、多指手势、多显示器热插拔未验证（每个输出首次进入时才创建覆盖层）。
+
+## 实测数据（本机：2560×1600@60Hz，Mesa/NVIDIA，Plasma 6.8 Wayland）
+
+| 状态 | CPU（单核百分比） |
+| --- | --- |
+| 猫清醒 / 追指针（60 fps） | ≈ 36 %（渲染进程 ~27 %，Qt 主进程 ~9 %） |
+| 猫睡着（自动降到 12 fps） | ≈ 11 % |
+| 每帧 JS 绘制耗时 | ≈ 2.5–3 ms |
+
+默认让 Chromium 走软件合成（`--disable-gpu`）：本机 NVIDIA+Wayland 下硬件路径会回退到进程内 Vulkan，主进程 CPU 从 9 % 涨到 19 %。
+可用 `QTWEBENGINE_CHROMIUM_FLAGS` 覆盖。
+
+## 构建依赖（Arch / Manjaro）
+
+```bash
+sudo pacman -S --needed base-devel cmake ninja qt6-base qt6-declarative qt6-webengine qt6-webchannel layer-shell-qt
+```
+
+Debian/Ubuntu 对应包：`qt6-base-dev qt6-declarative-dev qt6-webengine-dev libqt6webchannel6-dev qt6-wayland layer-shell-qt-dev`（包名以发行版为准）。
+
+## 构建与安装
+
+```bash
+./install.sh              # 构建并安装到 ~/.local/bin/catcursor + .desktop + 图标
+./install.sh --autostart  # 同时写入 ~/.config/autostart 开机自启
+```
+
+只构建不安装：`cmake -S . -B build -G Ninja && ninja -C build`，产物 `build/catcursor`。
+
+调试：`CATCURSOR_DEBUG=1 catcursor` 会在 journal 里输出帧率/绘制耗时（`journalctl --user -f | grep catcursor`）。
+
+## 权限（点击/滚轮动画）
+
+默认只有指针跟随和睡觉。要触发点击挥爪、拖动毛线球、滚轮反应，需要让当前会话能读鼠标事件：
+
+```bash
+sudo cp dist/70-catcursor-input.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input
+```
+
+规则只是给鼠标/触摸板设备加 `uaccess` 标签（systemd-logind 授予当前活动会话用户读权限，不需要重启/重新登录、不影响其他用户）。
+不想改 udev 规则的话，`sudo usermod -aG input $USER` 后重新登录也可（权限范围更大，不推荐）。
+
+启动日志里 `no readable /dev/input/event* mouse devices` 就说明权限还没到位。
+
+## 目录结构
+
+```
+src/main.cpp        应用、托盘、指针状态机（移植自 main.swift 的 move()/menu()）
+src/overlay.*       layer-shell 透明窗口（Canvas 视图 + 红点小窗）、WebChannel 桥
+src/input.*         evdev 读鼠标按键/滚轮 + KWin 脚本推送指针坐标（X11 走 QCursor 轮询）
+kwin/position.js    注入 KWin 的指针位置脚本
+qml/Overlay.qml     承载上游页面的 WebEngineView 窗口
+qml/Laser.qml       红点（24 px 同心圆）
+web/cat.js, yarn.js 上游渲染代码（MIT，未改动）
+web/desktop.js      上游宿主胶水，改为小视口 / 世界坐标由原生提供
+web/glue.js         QWebChannel 胶水（替代 webkit.messageHandlers）
+dist/               .desktop、udev 规则
+```
+
+## 许可
+
+MIT（见 `LICENSE`）。`web/cat.js`、`web/yarn.js` 及其衍生改动来自 [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor)（MIT）。

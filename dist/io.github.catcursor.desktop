@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=猫猫光标
+Name[en]=CatCursor
+Comment=一只追着鼠标跑的小猫
+Exec=catcursor
+Icon=io.github.catcursor
+Terminal=false
+StartupNotify=false
+Categories=Utility;
