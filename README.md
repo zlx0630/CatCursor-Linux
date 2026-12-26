@@ -25,11 +25,12 @@ Linux 版**直接复用上游渲染代码**（`web/cat.js`、`web/yarn.js` 原�
   用 D-Bus 推给本进程（KWin 脚本在本进程停止应答约 5 秒后自卸载，不会残留）。
 - **点击 / 拖动 / 滚轮**：从 `/dev/input/event*` 直接读鼠标按键和滚轮（需要权限，见下），
   拖动/毛线球的判定逻辑与上游一致（左键按下 + 位移 ≥ 3 px）。
-- **托盘菜单**（`QSystemTrayIcon`）：暂停/恢复、低占用模式（60 帧）、黑猫/橘猫、小/中/大、退出。设置存在 `~/.config/catcursor/catcursor.conf`。
+- **隐藏系统箭头**（可选，KWin 特效插件 `kwin-effect/`）：CatCursor 运行时经 KWin 的 Effects D-Bus 接口按需 `loadEffect("kwin_effect_catcursor_hide")`，插件依赖心跳文件决定隐/显，不修改 kwinrc、不碰光标主题。
+- **托盘菜单**（`QSystemTrayIcon`）：暂停/恢复、低占用模式（60 帧）、只剩红点（隐藏系统箭头）、黑猫/橘猫、小/中/大、退出。设置存在 `~/.config/catcursor/catcursor.conf`。
 
 ## 与上游的差异 / 已知限制
 
-1. **不能隐藏系统箭头**。Wayland 下客户端无法隐藏硬件指针，所以红点会画在箭头旁边/下面（红点中心就是点击位置）。X11 下同理未实现。
+1. **隐藏系统箭头靠可选的 KWin 特效插件**（`kwin-effect/`，默认启用）。Wayland 协议没有“客户端隐藏硬件指针”的接口，只能让 KWin 自己隐藏：CatCursor 每 0.5 s 刷新心跳文件 `$XDG_RUNTIME_DIR/catcursor-hide-cursor`，插件看到文件新鲜（≤2 s）就调用 `effects->hideCursor()`（KWin 的隐藏计数器，不碰光标主题）；暂停、退出、甚至崩溃（心跳过期 2 s）都会自动把箭头还回来。托盘有「只剩红点（隐藏系统箭头）」开关。**没装插件也能用**，只是箭头和红点并存。插件是配对的 C++ ABI，KWin 升级后要重编（`kwin-effect/install.sh`）。
 2. **点击/滚轮动画需要读 `/dev/input`**（只用位置和按钮状态，不读键盘内容）。默认无权限，见「权限」。
 3. **触摸板轻触（tap-to-click）不触发挥爪**：libinput 在合成器里生成点击，不出现在 evdev 事件里；按触摸板实体键可以。
 4. 上游的「始终保留系统指针」「远程输入检测（向日葵/UU/TeamViewer）」在 Linux 没有对应需求，未移植。
@@ -64,6 +65,21 @@ Debian/Ubuntu 对应包：`qt6-base-dev qt6-declarative-dev qt6-webengine-dev li
 
 只构建不安装：`cmake -S . -B build -G Ninja && ninja -C build`，产物 `build/catcursor`。
 
+### 隐藏系统箭头（可选 KWin 特效）
+
+```bash
+./kwin-effect/install.sh    # 按当前运行中的 KWin 版本拉源码编插件，pkexec 装到 /usr/lib/qt6/plugins/kwin/effects/plugins/
+```
+
+Arch/Manjaro 的 kwin 包不带开发头文件，所以 `build.sh` 会按 `kwin_wayland --version`（6.8.4）从 download.kde.org 取**同版本**源码到 `~/.cache/catcursor-kwin-effect/` 只拿头文件，插件链接系统 `libkwin.so`。
+插件通过 `pluginId` 命名为 `kwin_effect_catcursor_hide`，效果工厂 IID 必须与 KWin 版本一致（`org.kde.kwin.EffectPluginFactory6.8.4`），KWin 升级后重跑 `kwin-effect/install.sh` 即可。卸载：删掉那个 `.so`。
+
+验证（本机实测过）：
+
+- 启动应用 → 日志 `KWin cursor-hide effect active`，`journalctl --user _COMM=kwin_wayland` 出现 `cursor hidden (CatCursor is running)`；
+- 暂停 / 干净退出 → 心跳文件被删 → `cursor shown`；
+- `kill -9` 应用 → 2 s 内心跳过期 → `cursor shown`（崩溃不会把光标弄丢）。
+
 调试：`CATCURSOR_DEBUG=1 catcursor` 会在 journal 里输出帧率/绘制耗时（`journalctl --user -f | grep catcursor`）。
 
 ## 权限（点击/滚轮动画）
@@ -92,6 +108,7 @@ qml/Laser.qml       红点（24 px 同心圆）
 web/cat.js, yarn.js 上游渲染代码（MIT，未改动）
 web/desktop.js      上游宿主胶水，改为小视口 / 世界坐标由原生提供
 web/glue.js         QWebChannel 胶水（替代 webkit.messageHandlers）
+kwin-effect/        隐藏系统箭头的 KWin 特效插件（build.sh 按本机 KWin 版本取头文件编译）
 dist/               .desktop、udev 规则
 ```
 

@@ -5,7 +5,11 @@
 #include <QAction>
 #include <QApplication>
 #include <QDebug>
+#include <QDateTime>
+#include <QDBusConnection>
+#include <QDBusMessage>
 #include <QDir>
+#include <QFile>
 #include <QEvent>
 #include <QGuiApplication>
 #include <QIcon>
@@ -18,6 +22,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QSystemTrayIcon>
+#include <QTimer>
 #include <QUrl>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
 
@@ -25,6 +30,7 @@
 #include <LayerShellQt/Window>
 #endif
 
+#include <csignal>
 #include <functional>
 
 // --------------------------------------------------------------------------
@@ -59,6 +65,13 @@ struct MenuLayer : QObject {
 };
 } // namespace
 
+static volatile std::sig_atomic_t g_quitRequested = 0;
+
+static void onTermSignal(int)
+{
+    g_quitRequested = 1;
+}
+
 class Cat : public QObject
 {
     Q_OBJECT
@@ -72,6 +85,7 @@ public:
         scale_ = settings_.value(QStringLiteral("scale"), 0.78).toDouble();
         lowPower_ = settings_.value(QStringLiteral("lowPower"), false).toBool()
                     || QCoreApplication::arguments().contains(QStringLiteral("--low-power"));
+        hideCursor_ = settings_.value(QStringLiteral("hideCursor"), true).toBool();
     }
 
     void start()
@@ -83,6 +97,14 @@ public:
         connect(monitor_, &PointerMonitor::button, this, &Cat::onButton);
         connect(monitor_, &PointerMonitor::wheel, this, &Cat::onWheel);
         monitor_->start();
+
+        // Hide the system cursor while the cat is showing its own red dot.
+        flagPath_ = QDir(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation))
+                        .filePath(QStringLiteral("catcursor-hide-cursor"));
+        hideTimer_.setInterval(500);
+        connect(&hideTimer_, &QTimer::timeout, this, &Cat::syncCursorHide);
+        hideTimer_.start();
+        syncCursorHide();
 
         connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this](QScreen *s) {
             if (auto *o = overlays_.take(s)) {
@@ -96,6 +118,8 @@ public:
         connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
             if (monitor_)
                 monitor_->stop();
+            if (!flagPath_.isEmpty())
+                QFile::remove(flagPath_);
             if (tray_)
                 tray_->hide();
         });
@@ -271,6 +295,7 @@ private:
         add(paused_ ? QStringLiteral("恢复猫猫光标") : QStringLiteral("暂停猫猫光标"), false, false,
             [this] { togglePause(); });
         add(QStringLiteral("低占用模式（60 帧）"), true, lowPower_, [this] { toggleLowPower(); });
+        add(QStringLiteral("只剩红点（隐藏系统箭头）"), true, hideCursor_, [this] { toggleHideCursor(); });
         fresh->addSeparator();
         add(QStringLiteral("黑猫"), true, coat_ == QLatin1String("black"), [this] { setCoat(QStringLiteral("black")); });
         add(QStringLiteral("橘猫"), true, coat_ == QLatin1String("orange"), [this] { setCoat(QStringLiteral("orange")); });
@@ -311,6 +336,66 @@ private:
             if (lastGlobal_.x() > -1e8)
                 onMoved(lastGlobal_);
         }
+        rebuildMenu();
+    }
+
+    // The KWin effect plugin (`kwin-effect/`) hides the hardware pointer while
+    // the heartbeat file is fresh (<= 2 s), so a crash of this process brings
+    // the cursor back by itself. The effect is loaded on demand over KWin's
+    // Effects D-Bus interface, nothing has to be enabled in kwinrc.
+    bool ensureKwinEffect()
+    {
+        if (kwinEffectReady_)
+            return true;
+        auto bus = QDBusConnection::sessionBus();
+        auto isLoaded = QDBusMessage::createMethodCall(QStringLiteral("org.kde.KWin"), QStringLiteral("/Effects"),
+                                                       QStringLiteral("org.kde.kwin.Effects"),
+                                                       QStringLiteral("isEffectLoaded"));
+        isLoaded << QStringLiteral("kwin_effect_catcursor_hide");
+        const QDBusMessage loadedReply = bus.call(isLoaded, QDBus::Block, 1000);
+        bool loaded = loadedReply.type() == QDBusMessage::ReplyMessage && loadedReply.arguments().value(0).toBool();
+        if (!loaded) {
+            auto load = QDBusMessage::createMethodCall(QStringLiteral("org.kde.KWin"), QStringLiteral("/Effects"),
+                                                       QStringLiteral("org.kde.kwin.Effects"),
+                                                       QStringLiteral("loadEffect"));
+            load << QStringLiteral("kwin_effect_catcursor_hide");
+            const QDBusMessage loadReply = bus.call(load, QDBus::Block, 1000);
+            loaded = loadReply.type() == QDBusMessage::ReplyMessage && loadReply.arguments().value(0).toBool();
+        }
+        if (loaded) {
+            kwinEffectReady_ = true;
+            qInfo("catcursor: KWin cursor-hide effect active");
+        } else if (!kwinEffectWarned_) {
+            kwinEffectWarned_ = true;
+            qWarning("catcursor: KWin cursor-hide effect unavailable, system cursor stays visible "
+                     "(build/install kwin-effect/ plugin)");
+        }
+        return loaded;
+    }
+
+    void syncCursorHide()
+    {
+        if (g_quitRequested) {
+            g_quitRequested = 0;
+            qApp->quit();
+            return;
+        }
+        const bool want = hideCursor_ && !paused_;
+        if (want) {
+            QFile f(flagPath_);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                f.close();
+            ensureKwinEffect();
+        } else if (QFile::exists(flagPath_)) {
+            QFile::remove(flagPath_);
+        }
+    }
+
+    void toggleHideCursor()
+    {
+        hideCursor_ = !hideCursor_;
+        settings_.setValue(QStringLiteral("hideCursor"), hideCursor_);
+        syncCursorHide();
         rebuildMenu();
     }
 
@@ -369,6 +454,12 @@ private:
     int pendingDy_ = 0;
     bool paused_ = false;
 
+    bool hideCursor_ = false;
+    QString flagPath_;
+    QTimer hideTimer_;
+    bool kwinEffectReady_ = false;
+    bool kwinEffectWarned_ = false;
+
     QString coat_;
     double scale_ = 0.78;
     bool lowPower_ = false;
@@ -401,6 +492,10 @@ int main(int argc, char **argv)
     QGuiApplication::setDesktopFileName(QStringLiteral("io.github.catcursor"));
     QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/AppIcon.png")));
     QGuiApplication::setQuitOnLastWindowClosed(false);
+
+    std::signal(SIGTERM, onTermSignal);
+    std::signal(SIGINT, onTermSignal);
+    std::signal(SIGHUP, onTermSignal);
 
     QLockFile lock(QDir(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation))
                        .filePath(QStringLiteral("catcursor.lock")));

@@ -1,0 +1,4 @@
+#pragma once
+
+#define KWIN_EXPORT __attribute__((visibility("default")))
+#define KWIN_NO_EXPORT __attribute__((visibility("hidden")))

@@ -1,0 +1,10 @@
+{
+    "KPlugin": {
+        "Id": "catcursor-hide",
+        "Name": "CatCursor: hide system cursor",
+        "Description": "Hides the mouse cursor while CatCursor (desktop cat) runs; restores it when CatCursor pauses or exits",
+        "Category": "Appearance",
+        "License": "MIT",
+        "EnabledByDefault": false
+    }
+}

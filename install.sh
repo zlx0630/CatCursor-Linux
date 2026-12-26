@@ -23,8 +23,15 @@ if [[ "${1:-}" == "--autostart" ]]; then
 fi
 
 echo "installed to $prefix/bin/catcursor"
-if [[ ! -r /dev/input/event0 ]] && ! id -nG | tr ' ' '\n' | grep -qx input; then
+readable=0
+for d in /dev/input/event*; do [[ -r "$d" ]] && readable=1 && break; done
+if [[ $readable -eq 0 ]]; then
     echo
     echo "note: /dev/input is not readable, so clicks and wheel will not animate."
     echo "      install dist/70-catcursor-input.rules (see README.md) or join the input group."
+fi
+if [[ ! -e /usr/lib/qt6/plugins/kwin/effects/plugins/kwin_effect_catcursor_hide.so ]]; then
+    echo
+    echo "note: the optional KWin cursor-hide effect is not installed."
+    echo "      kwin-effect/install.sh hides the system arrow while CatCursor runs."
 fi
