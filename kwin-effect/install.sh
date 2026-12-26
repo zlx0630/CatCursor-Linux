@@ -5,8 +5,8 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 "$here/build.sh"
-plugin="$here/build/kwin_effect_catcursor_hide.so"
-dest="/usr/lib/qt6/plugins/kwin/effects/plugins/kwin_effect_catcursor_hide.so"
+plugin="$here/build/kwin_effect_catcursor.so"
+dest="/usr/lib/qt6/plugins/kwin/effects/plugins/kwin_effect_catcursor.so"
 pkexec /usr/bin/install -Dm755 "$plugin" "$dest"
 echo "installed $dest"
 echo "CatCursor loads it on demand over KWin's Effects D-Bus interface and"

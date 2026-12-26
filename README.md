@@ -21,11 +21,12 @@ Linux 版**直接复用上游渲染代码**（`web/cat.js`、`web/yarn.js` 原�
 - **Qt 6 + QtWebEngine + LayerShellQt**：每个输出一块**透明、点击穿透、Overlay 层**的 layer-shell 窗口。
   窗口只有一个小方块（≤700×700）而不是全屏，跟着猫移动，避免全屏透明表面的合成开销。
 - **红点**：用独立的 48×48 原生 QML 小窗口贴在指针上（上游是原生 NSView / WinForms 绘制的）。
-- **指针位置**：Wayland 没有公开的全局指针坐标。在 KDE 上通过运行时加载的 KWin 脚本轮询 `workspace.cursorPos`，
-  用 D-Bus 推给本进程（KWin 脚本在本进程停止应答约 5 秒后自卸载，不会残留）。
+- **指针位置**：Wayland 没有公开的全局指针坐标。装了 `kwin-effect` 插件时由插件在 KWin 内监听 `Cursor::posChanged`，
+  事件驱动地推 D-Bus 信号（`/catcursor org.catcursor.PointerBridge.Pos`，无轮询，红点跟手）；插件不在时退回运行时加载的
+  KWin 脚本轮询 `workspace.cursorPos` 每 16ms 推一次（实测滞后 ~20–30ms；脚本在本进程停止应答约 5 秒后自卸载，不会残留）。
 - **点击 / 拖动 / 滚轮**：从 `/dev/input/event*` 直接读鼠标按键和滚轮（需要权限，见下），
   拖动/毛线球的判定逻辑与上游一致（左键按下 + 位移 ≥ 3 px）。
-- **隐藏系统箭头**（可选，KWin 特效插件 `kwin-effect/`）：CatCursor 运行时经 KWin 的 Effects D-Bus 接口按需 `loadEffect("kwin_effect_catcursor_hide")`，插件依赖心跳文件决定隐/显，不修改 kwinrc、不碰光标主题。
+- **隐藏系统箭头 + 事件驱动指针流**（可选，KWin 特效插件 `kwin-effect/`）：CatCursor 运行时经 KWin 的 Effects D-Bus 接口按需 `loadEffect("kwin_effect_catcursor")`；插件靠心跳文件决定光标隐/显（不修改 kwinrc、不碰光标主题），并用 `Cursor::posChanged` 事件推送指针坐标。
 - **托盘菜单**（`QSystemTrayIcon`）：暂停/恢复、低占用模式（60 帧）、只剩红点（隐藏系统箭头）、黑猫/橘猫、小/中/大、退出。设置存在 `~/.config/catcursor/catcursor.conf`。
 
 ## 与上游的差异 / 已知限制
@@ -72,7 +73,9 @@ Debian/Ubuntu 对应包：`qt6-base-dev qt6-declarative-dev qt6-webengine-dev li
 ```
 
 Arch/Manjaro 的 kwin 包不带开发头文件，所以 `build.sh` 会按 `kwin_wayland --version`（6.8.4）从 download.kde.org 取**同版本**源码到 `~/.cache/catcursor-kwin-effect/` 只拿头文件，插件链接系统 `libkwin.so`。
-插件通过 `pluginId` 命名为 `kwin_effect_catcursor_hide`，效果工厂 IID 必须与 KWin 版本一致（`org.kde.kwin.EffectPluginFactory6.8.4`），KWin 升级后重跑 `kwin-effect/install.sh` 即可。卸载：删掉那个 `.so`。
+插件通过 `pluginId` 命名为 `kwin_effect_catcursor`，效果工厂 IID 必须与 KWin 版本一致（`org.kde.kwin.EffectPluginFactory6.8.4`），KWin 升级后重跑 `kwin-effect/install.sh` 即可。卸载：删掉那个 `.so`。
+
+开发注意：KWin 进程内 Qt 会按**文件路径**缓存已加载过的插件二进制/元数据，热替换同名 `.so` 后 `unloadEffect`+`loadEffect` 仍会跑旧代码——改插件后要么换文件名测试、要么注销重登（或重启会话）后再用同名文件。
 
 验证（本机实测过）：
 

@@ -23,7 +23,7 @@ list(GET _parts 2 KWIN_VERSION_PATCH)
 configure_file(gen/config-kwin.h.in ${CMAKE_CURRENT_BINARY_DIR}/gen/config-kwin.h @ONLY)
 configure_file(gen/kwin_export.h.in ${CMAKE_CURRENT_BINARY_DIR}/gen/kwin_export.h @ONLY)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Qml)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Qml DBus)
 find_package(KF6Config REQUIRED)
 find_package(KF6CoreAddons REQUIRED)
 
@@ -35,7 +35,7 @@ add_library(catcursor-hide MODULE
 )
 set_target_properties(catcursor-hide PROPERTIES
     PREFIX ""
-    OUTPUT_NAME "kwin_effect_catcursor_hide"
+    OUTPUT_NAME "kwin_effect_catcursor"
 )
 target_include_directories(catcursor-hide PRIVATE
     ${KWIN_SRC}/src
@@ -46,6 +46,7 @@ target_link_libraries(catcursor-hide PRIVATE
     Qt6::Gui
     Qt6::Widgets
     Qt6::Qml
+    Qt6::DBus
     KF6::ConfigCore
     KF6::ConfigGui
     KF6::CoreAddons

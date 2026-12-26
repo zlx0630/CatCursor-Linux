@@ -234,6 +234,14 @@ void PointerMonitor::start()
     } else if (platform == QLatin1String("wayland")) {
         const QString desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP");
         if (desktop.contains(QLatin1String("KDE"), Qt::CaseInsensitive)) {
+            // The KWin effect plugin (when installed) pushes pointer positions
+            // event-driven on Cursor::posChanged; the script below is only the
+            // fallback and is unloaded as soon as the first push arrives.
+            const bool hooked = QDBusConnection::sessionBus().connect(
+                QString(), QStringLiteral("/catcursor"), QStringLiteral("org.catcursor.PointerBridge"),
+                QStringLiteral("Pos"), this, SLOT(onEffectPos(double,double)));
+            if (!hooked)
+                qWarning("catcursor: cannot subscribe to KWin effect pointer signal");
             startKWinScript();
         } else {
             qWarning("catcursor: Wayland without KDE/KWin (no workspace.cursorPos); pointer position unavailable");
@@ -252,19 +260,33 @@ void PointerMonitor::stop()
         delete evdev_;
         evdev_ = nullptr;
     }
-    if (kwinActive_) {
-        auto bus = QDBusConnection::sessionBus();
-        auto msg = QDBusMessage::createMethodCall(QStringLiteral("org.kde.KWin"), QStringLiteral("/Scripting"),
-                                                  QStringLiteral("org.kde.kwin.Scripting"),
-                                                  QStringLiteral("unloadScript"));
-        msg << kwinScriptName_;
-        bus.call(msg, QDBus::NoBlock);
-        kwinActive_ = false;
-    }
+    stopKWinScript();
+}
+
+void PointerMonitor::stopKWinScript()
+{
+    if (!kwinActive_)
+        return;
+    auto msg = QDBusMessage::createMethodCall(QStringLiteral("org.kde.KWin"), QStringLiteral("/Scripting"),
+                                              QStringLiteral("org.kde.kwin.Scripting"),
+                                              QStringLiteral("unloadScript"));
+    msg << kwinScriptName_;
+    QDBusConnection::sessionBus().call(msg, QDBus::NoBlock);
+    kwinActive_ = false;
 }
 
 void PointerMonitor::Pos(int x, int y)
 {
+    emit moved(QPointF(x, y));
+}
+
+void PointerMonitor::onEffectPos(double x, double y)
+{
+    if (!effectBridge_) {
+        effectBridge_ = true;
+        stopKWinScript();
+        qInfo("catcursor: pointer position stream via KWin effect (event-driven)");
+    }
     emit moved(QPointF(x, y));
 }
 

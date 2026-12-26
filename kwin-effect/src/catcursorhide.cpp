@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "catcursorhide.h"
 
+#include "cursor.h"
 #include "effect/effecthandler.h"
 
 #include <QDateTime>
+#include <QDBusConnection>
+#include <QDBusMessage>
 #include <QDir>
 #include <QFileInfo>
 #include <QLoggingCategory>
@@ -15,6 +18,9 @@ namespace KWin
 
 // How old the heartbeat file may be before we consider CatCursor gone.
 static constexpr qint64 kFreshMs = 2000;
+// Position heartbeat so an already-loaded effect still hands the app its
+// initial pointer position without waiting for the first mouse move.
+static constexpr qint64 kPosHeartbeatMs = 500;
 
 CatCursorHideEffect::CatCursorHideEffect()
 {
@@ -24,6 +30,16 @@ CatCursorHideEffect::CatCursorHideEffect()
     connect(&m_timer, &QTimer::timeout, this, &CatCursorHideEffect::poll);
     m_timer.start();
     poll();
+
+    Cursor *mouse = Cursors::self()->mouse();
+    qCInfo(lcCatCursorHide) << "effect loaded (cursor hide + pointer position stream)";
+    if (mouse) {
+        // Event-driven position stream: fires the moment KWin moves the cursor.
+        connect(mouse, &Cursor::posChanged, this, [this](const QPointF &pos) {
+            sendPos(pos);
+        });
+        sendPos(mouse->pos());
+    }
 }
 
 CatCursorHideEffect::~CatCursorHideEffect()
@@ -44,22 +60,46 @@ void CatCursorHideEffect::reconfigure(ReconfigureFlags flags)
     Q_UNUSED(flags)
 }
 
+void CatCursorHideEffect::sendPos(const QPointF &pos)
+{
+    m_lastSentPos = pos;
+    m_lastSendMs = QDateTime::currentMSecsSinceEpoch();
+    QDBusMessage sig = QDBusMessage::createSignal(QStringLiteral("/catcursor"),
+                                                  QStringLiteral("org.catcursor.PointerBridge"),
+                                                  QStringLiteral("Pos"));
+    sig << pos.x() << pos.y();
+    if (!QDBusConnection::sessionBus().send(sig)) {
+        static bool warned = false;
+        if (!warned) {
+            warned = true;
+            qCInfo(lcCatCursorHide) << "cannot send pointer position on session bus";
+        }
+    }
+}
+
 void CatCursorHideEffect::poll()
 {
     const QFileInfo info(m_flagPath);
     const bool fresh = info.exists()
         && QDateTime::currentMSecsSinceEpoch() - info.lastModified().toMSecsSinceEpoch() < kFreshMs;
-    if (fresh == m_hidden) {
-        return;
+    if (fresh != m_hidden) {
+        if (fresh) {
+            effects->hideCursor();
+            m_hidden = true;
+            qCInfo(lcCatCursorHide) << "cursor hidden (CatCursor is running)";
+        } else {
+            effects->showCursor();
+            m_hidden = false;
+            qCInfo(lcCatCursorHide) << "cursor shown (CatCursor is not running)";
+        }
     }
-    if (fresh) {
-        effects->hideCursor();
-        m_hidden = true;
-        qCInfo(lcCatCursorHide) << "cursor hidden (CatCursor is running)";
-    } else {
-        effects->showCursor();
-        m_hidden = false;
-        qCInfo(lcCatCursorHide) << "cursor shown (CatCursor is not running)";
+
+    if (Cursor *mouse = Cursors::self()->mouse()) {
+        const QPointF p = mouse->pos();
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (p != m_lastSentPos || now - m_lastSendMs >= kPosHeartbeatMs) {
+            sendPos(p);
+        }
     }
 }
 

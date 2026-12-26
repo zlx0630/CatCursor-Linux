@@ -351,14 +351,14 @@ private:
         auto isLoaded = QDBusMessage::createMethodCall(QStringLiteral("org.kde.KWin"), QStringLiteral("/Effects"),
                                                        QStringLiteral("org.kde.kwin.Effects"),
                                                        QStringLiteral("isEffectLoaded"));
-        isLoaded << QStringLiteral("kwin_effect_catcursor_hide");
+        isLoaded << QStringLiteral("kwin_effect_catcursor");
         const QDBusMessage loadedReply = bus.call(isLoaded, QDBus::Block, 1000);
         bool loaded = loadedReply.type() == QDBusMessage::ReplyMessage && loadedReply.arguments().value(0).toBool();
         if (!loaded) {
             auto load = QDBusMessage::createMethodCall(QStringLiteral("org.kde.KWin"), QStringLiteral("/Effects"),
                                                        QStringLiteral("org.kde.kwin.Effects"),
                                                        QStringLiteral("loadEffect"));
-            load << QStringLiteral("kwin_effect_catcursor_hide");
+            load << QStringLiteral("kwin_effect_catcursor");
             const QDBusMessage loadReply = bus.call(load, QDBus::Block, 1000);
             loaded = loadReply.type() == QDBusMessage::ReplyMessage && loadReply.arguments().value(0).toBool();
         }
