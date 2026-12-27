@@ -82,7 +82,12 @@ impl Pet {
             self.elapsed += dt;
             if dist > 78. * reach_scale {
                 self.away += dt;
-                if self.away > 0.28 {
+                let grace = if dist > 140. * reach_scale {
+                    0.06
+                } else {
+                    0.28
+                };
+                if self.away > grace {
                     self.active = false;
                     self.elapsed = 0.;
                     self.away = 0.;

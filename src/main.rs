@@ -767,21 +767,34 @@ mod tests {
         assert!(scene.yarn.is_none() && !scene.held);
         scene.input(Event::Left(false), 0.78, now);
         assert_eq!(scene.cat.clip, Clip::Spin);
-        // 3. 星星和螺旋眼随动画出现，起身前保持原位，恢复后再追到新位置。
+        // 3. 星星和螺旋眼随动画出现，起身前保持原位，恢复后自然奔跑到新位置且不瞬移。
         let mut dizzy = false;
-        for i in 1..=270 {
+        let mut prev_pos = pos;
+        let mut saw_run = false;
+        let mut max_step = 0.0_f32;
+        for i in 1..=330 {
             let pose = scene
                 .cat
                 .advance(1. / 60., 1. + i as f64 / 60., 2560., 1600., 0.78, false);
+            let cur = scene.cat.position(0.78);
             if scene.cat.clip == Clip::Spin {
-                assert_eq!(pos, scene.cat.position(0.78));
+                assert_eq!(pos, cur);
                 dizzy |= pose.face[2] > 0.9 && pose.face[7] > 0.9 && pose.face[13] > 1.;
+            } else {
+                saw_run |= scene.cat.clip == Clip::Run;
+                max_step = max_step.max((cur.0 - prev_pos.0).hypot(cur.1 - prev_pos.1));
             }
+            prev_pos = cur;
             if i == 180 {
                 assert_eq!(scene.cat.clip, Clip::Spin);
             }
         }
         assert!(dizzy);
+        assert!(saw_run, "cat should run smoothly after dizzy spin");
+        assert!(
+            max_step < 32.0,
+            "cat teleported after dizzy spin: max_step={max_step:.2}"
+        );
         assert_ne!(scene.cat.clip, Clip::Spin);
         assert!((scene.cat.chase.x - 2000.).hypot(scene.cat.chase.y - 600.) < 35.);
     }

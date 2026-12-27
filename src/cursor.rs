@@ -67,8 +67,10 @@ struct RenderKey {
     affectionate: bool,
     /// 等待转球或微颤的时间量化步长。
     anim_q: u16,
-    /// 速度拖尾量化向量。
-    vel_q: (i8, i8),
+    /// 液态拉伸弹簧位移、流向角与融球副滴滞后向量。
+    stretch_q: i8,
+    angle_q: i8,
+    lag_q: (i8, i8),
 }
 
 /// 维护光标语义、猫系联动状态及复用画布。
@@ -81,12 +83,19 @@ pub struct Cursor {
     time: f32,
     last_pos: Option<(f64, f64, f64)>,
     velocity: (f32, f32),
+    /// 液态拉伸与急停 Q 弹回弹的欠阻尼弹簧位移与速度。
+    stretch: f32,
+    stretch_vel: f32,
+    /// 平滑后的移动流向角（弧度）。
+    flow_angle: f32,
+    /// 快速甩动时尾部融球小副滴的滞后向量（逻辑像素）。
+    lag_offset: (f32, f32),
     dirty: bool,
     last_key: Option<RenderKey>,
 }
 
 impl Cursor {
-    /// 创建光标渲染器并预绘初始默认黑点。
+    /// 创建光标渲染器并预绘初始液态玻璃露珠。
     /// @param dpr 屏幕像素倍率
     /// @return 初始化后的光标状态
     pub fn new(dpr: u32) -> Self {
@@ -99,6 +108,10 @@ impl Cursor {
             time: 0.,
             last_pos: None,
             velocity: (0., 0.),
+            stretch: 0.,
+            stretch_vel: 0.,
+            flow_angle: 0.,
+            lag_offset: (0., 0.),
             dirty: true,
             last_key: None,
         };
@@ -162,7 +175,11 @@ impl Cursor {
                 self.effective_shape(),
                 CursorShape::Wait | CursorShape::Pointer
             )
-            || self.velocity.0.hypot(self.velocity.1) > 260.
+            || (self.effective_shape() == CursorShape::Default
+                && (self.stretch.abs() > 0.006
+                    || self.stretch_vel.abs() > 0.06
+                    || self.lag_offset.0.hypot(self.lag_offset.1) > 0.15
+                    || self.velocity.0.hypot(self.velocity.1) > 25.))
     }
 
     /// 推进光标动画并按需重绘复用画布。
@@ -172,7 +189,7 @@ impl Cursor {
     /// @param affectionate 猫是否处于撒娇或抚摸状态
     /// @return 本帧是否更新了画布像素
     pub fn update(&mut self, dt: f32, orange: bool, stalking: bool, affectionate: bool) -> bool {
-        // 1. 推进时钟、衰减点击回弹和短拖尾速度。
+        // 1. 推进时钟、衰减点击回弹、驱动液态玻璃露珠弹簧与融球副滴滞后。
         let dt = dt.clamp(0., 0.1);
         self.time += dt;
         if self.click_pulse > 0. {
@@ -181,19 +198,74 @@ impl Cursor {
         let decay = (-dt / 0.055).exp();
         self.velocity.0 *= decay;
         self.velocity.1 *= decay;
-        if self.velocity.0.hypot(self.velocity.1) < 20. {
+        if self.velocity.0.hypot(self.velocity.1) < 18. {
             self.velocity = (0., 0.);
         }
 
-        // 2. 仅当量化后的视觉状态变化时重绘，避免静止时浪费 CPU。
         let shape = self.effective_shape();
         let speed = self.velocity.0.hypot(self.velocity.1);
-        let vel_q = if shape == CursorShape::Default && speed > 260. {
-            let taper = ((speed - 260.) / 1200.).clamp(0., 1.) * 5.5;
-            let (ux, uy) = (self.velocity.0 / speed, self.velocity.1 / speed);
+        let target_stretch = if shape == CursorShape::Default {
+            ((speed - 25.) / 520.).clamp(0., 1.25)
+        } else {
+            0.
+        };
+        if speed > 35. {
+            let aim = self.velocity.1.atan2(self.velocity.0);
+            let diff = (aim - self.flow_angle)
+                .sin()
+                .atan2((aim - self.flow_angle).cos());
+            self.flow_angle += diff * (1. - (-dt / 0.032).exp());
+            self.flow_angle = self.flow_angle.sin().atan2(self.flow_angle.cos());
+        }
+        let sub = if dt > 0.012 { 2 } else { 1 };
+        let h = dt / sub as f32;
+        for _ in 0..sub {
+            let acc = 400.0 * (target_stretch - self.stretch) - 13.5 * self.stretch_vel;
+            self.stretch_vel += acc * h;
+            self.stretch = (self.stretch + self.stretch_vel * h).clamp(-0.42, 1.35);
+        }
+        if target_stretch == 0. && self.stretch.abs() < 0.006 && self.stretch_vel.abs() < 0.06 {
+            self.stretch = 0.;
+            self.stretch_vel = 0.;
+        }
+
+        let lag_target = if shape == CursorShape::Default && speed > 75. {
+            let mag = ((speed - 75.) / 550.).clamp(0., 1.) * 14.5;
             (
-                (-ux * taper * 2.).round() as i8,
-                (-uy * taper * 2.).round() as i8,
+                -self.velocity.0 / speed * mag,
+                -self.velocity.1 / speed * mag,
+            )
+        } else {
+            (0., 0.)
+        };
+        let lag_tau =
+            if lag_target.0.hypot(lag_target.1) > self.lag_offset.0.hypot(self.lag_offset.1) {
+                0.028
+            } else {
+                0.095
+            };
+        let lag_blend = 1. - (-dt / lag_tau).exp();
+        self.lag_offset.0 += (lag_target.0 - self.lag_offset.0) * lag_blend;
+        self.lag_offset.1 += (lag_target.1 - self.lag_offset.1) * lag_blend;
+        if lag_target == (0., 0.) && self.lag_offset.0.hypot(self.lag_offset.1) < 0.15 {
+            self.lag_offset = (0., 0.);
+        }
+
+        // 2. 仅当量化后的视觉状态变化时重绘，避免静止时浪费 CPU。
+        let stretch_q = if shape == CursorShape::Default {
+            (self.stretch * 40.).round() as i8
+        } else {
+            0
+        };
+        let angle_q = if stretch_q != 0 {
+            (self.flow_angle / TAU * 64.).round() as i8
+        } else {
+            0
+        };
+        let lag_q = if shape == CursorShape::Default {
+            (
+                (self.lag_offset.0 * 4.).round() as i8,
+                (self.lag_offset.1 * 4.).round() as i8,
             )
         } else {
             (0, 0)
@@ -217,7 +289,9 @@ impl Cursor {
             stalking: stalking && shape == CursorShape::Default,
             affectionate: affectionate && shape == CursorShape::Default,
             anim_q,
-            vel_q,
+            stretch_q,
+            angle_q,
+            lag_q,
         };
         if !self.dirty && self.last_key == Some(key) {
             return false;
@@ -225,10 +299,14 @@ impl Cursor {
         self.dirty = false;
         self.last_key = Some(key);
 
-        // 3. 清空画布并以热点 (24, 24) 为基准绘制当前形态。
+        // 3. 清空画布并以热点 (24, 24) 为基准绘制当前形态，量化归零时直接恢复标准圆润静止态。
+        let (draw_stretch, draw_angle, draw_lag) = if stretch_q == 0 {
+            (0., 0., (lag_q.0 as f32 * 0.25, lag_q.1 as f32 * 0.25))
+        } else {
+            (self.stretch, self.flow_angle, self.lag_offset)
+        };
         self.pixmap.fill(tiny_skia::Color::TRANSPARENT);
         let tf = Transform::from_scale(self.dpr as f32, self.dpr as f32);
-        let trail = (vel_q.0 as f32 * 0.5, vel_q.1 as f32 * 0.5);
         match shape {
             CursorShape::Default => {
                 draw_default(
@@ -239,7 +317,9 @@ impl Cursor {
                     stalking,
                     affectionate,
                     self.time,
-                    trail,
+                    draw_stretch,
+                    draw_angle,
+                    draw_lag,
                 );
             }
             CursorShape::Text => draw_text(&mut self.pixmap, tf, self.click_pulse),
@@ -290,7 +370,7 @@ fn dual_stroke(pixmap: &mut Pixmap, path: &tiny_skia::Path, tf: Transform, halo:
     pixmap.stroke_path(path, &paint, &round_stroke(core), tf, None);
 }
 
-/// 绘制默认小黑点，融合点击微缩轻圈、捕猎轻颤、抚摸暖粉与短速拖尾。
+/// 绘制无缝液态小黑点（融球副滴 + 体积守恒拉长 + 急停 Q 弹回弹 + 点击轻波纹）。
 #[allow(clippy::too_many_arguments)]
 fn draw_default(
     pixmap: &mut Pixmap,
@@ -300,7 +380,9 @@ fn draw_default(
     stalking: bool,
     affectionate: bool,
     time: f32,
-    trail: (f32, f32),
+    stretch: f32,
+    flow_angle: f32,
+    lag: (f32, f32),
 ) {
     let mut paint = Paint {
         anti_alias: true,
@@ -315,76 +397,174 @@ fn draw_default(
     let cx = HOTSPOT + jx;
     let cy = HOTSPOT + jy;
 
-    // 极短的甩动残影，长度上限 5.5px，不遮挡文字。
-    let trail_len = trail.0.hypot(trail.1);
-    if trail_len > 0.6 {
-        let mut pb = PathBuilder::new();
-        pb.move_to(cx, cy);
-        pb.line_to(cx + trail.0, cy + trail.1);
-        if let Some(path) = pb.finish() {
-            let (r, g, b) = if affectionate {
-                (240, 124, 152)
-            } else {
-                (20, 20, 24)
-            };
-            paint.set_color_rgba8(r, g, b, (trail_len / 5.5 * 85.).round().min(85.) as u8);
-            pixmap.stroke_path(&path, &paint, &round_stroke(4.2), tf, None);
-        }
-    }
+    let (core_c, ring_c) = if affectionate {
+        ((240u8, 124u8, 152u8, 255u8), (240u8, 124u8, 152u8))
+    } else if stalking {
+        ((28, 28, 34, 255), (22, 22, 26))
+    } else {
+        ((10, 10, 14, 255), (22, 22, 26))
+    };
 
-    // 点击或被猫拍到时的克制轻波纹。
+    // 1. 点击或被猫拍到时的克制轻波纹。
     if click > 0.01 {
         let t = 1. - click;
-        let ring_r = 5.0 + 6.5 * (1. - (1. - t).powi(2));
-        let alpha = (click * click * 175.).round() as u8;
+        let ring_r = 4.8 + 7.5 * (1. - (1. - t).powi(2));
+        let alpha = (click * click * 185.).round() as u8;
         if let Some(ring) = PathBuilder::from_circle(cx, cy, ring_r) {
-            paint.set_color_rgba8(255, 255, 255, (alpha as f32 * 0.7) as u8);
-            pixmap.stroke_path(&ring, &paint, &round_stroke(2.2), tf, None);
-            let (r, g, b) = if affectionate {
-                (240, 124, 152)
-            } else {
-                (24, 24, 28)
-            };
-            paint.set_color_rgba8(r, g, b, alpha);
-            pixmap.stroke_path(&ring, &paint, &round_stroke(1.1), tf, None);
+            paint.set_color_rgba8(255, 255, 255, (alpha as f32 * 0.78) as u8);
+            pixmap.stroke_path(&ring, &paint, &round_stroke(2.0), tf, None);
+            paint.set_color_rgba8(ring_c.0, ring_c.1, ring_c.2, alpha);
+            pixmap.stroke_path(&ring, &paint, &round_stroke(0.95), tf, None);
         }
     }
 
     let pulse = if affectionate {
-        1.0 + 0.08 * (time * 6.5).sin()
+        1.0 + 0.07 * (time * 6.5).sin()
     } else {
         1.0
     };
     let squeeze = if pressed {
-        0.82
+        0.84
     } else {
-        1.0 - 0.2 * (click * PI).sin()
+        1.0 - 0.16 * (click * PI).sin()
     };
-    let core_r = (if affectionate { 4.1 } else { 3.5 }) * pulse * squeeze;
-    let halo_r = core_r + 1.25;
+    let core_r = (if affectionate { 4.4 } else { 4.0 }) * pulse * squeeze;
+    let halo_pad = 1.25;
 
-    // 柔和接触阴影，保证纯白背景下黑点外围的白边仍清晰分明。
-    if let Some(shadow) = PathBuilder::from_circle(cx, cy + 0.55, halo_r + 0.65) {
-        paint.set_color_rgba8(0, 0, 0, 46);
-        pixmap.fill_path(&shadow, &paint, FillRule::Winding, tf, None);
+    // 2. 预计算主点体积守恒形变（叠加点击 Q 弹抖动）、尾部融球小副滴以及内凹液桥路径。
+    let click_wobble = (click * TAU * 1.5).sin() * 0.28 * click;
+    let eff_stretch = (stretch + click_wobble).clamp(-0.45, 1.35);
+    let sx = (1.0 + 0.65 * eff_stretch).clamp(0.70, 1.85);
+    let sy = (1.0 / sx.powf(0.65)).clamp(0.68, 1.30);
+    let body_tf = Transform::from_translate(-cx, -cy)
+        .post_scale(sx, sy)
+        .post_rotate(flow_angle.to_degrees())
+        .post_translate(cx, cy)
+        .post_concat(tf);
+
+    let lag_len = lag.0.hypot(lag.1);
+    let satellite = (lag_len > 1.0).then(|| {
+        let tx = cx + lag.0;
+        let ty = cy + lag.1;
+        let sat_r = (core_r * (0.34 + 0.28 * (lag_len / 14.5).min(1.))).min(core_r * 0.62);
+        let max_bridge = core_r + sat_r + 4.8;
+        let bridge = (lag_len < max_bridge).then(|| {
+            let (ux, uy) = (lag.0 / lag_len, lag.1 / lag_len);
+            let (nx, ny) = (-uy, ux);
+            let pinch = (1. - (lag_len / max_bridge)).clamp(0.12, 0.78);
+            let mx = (cx + tx) * 0.5;
+            let my = (cy + ty) * 0.5;
+            let w0 = core_r * 0.58;
+            let w1 = sat_r * 0.70;
+            let mw = (w0 + w1) * 0.22 * pinch;
+            let mut pb = PathBuilder::new();
+            pb.move_to(
+                cx + ux * (core_r * 0.15) + nx * w0,
+                cy + uy * (core_r * 0.15) + ny * w0,
+            );
+            pb.quad_to(mx + nx * mw, my + ny * mw, tx + nx * w1, ty + ny * w1);
+            pb.line_to(tx - nx * w1, ty - ny * w1);
+            pb.quad_to(
+                mx - nx * mw,
+                my - ny * mw,
+                cx + ux * (core_r * 0.15) - nx * w0,
+                cy + uy * (core_r * 0.15) - ny * w0,
+            );
+            pb.close();
+            pb.finish()
+        });
+        (tx, ty, sat_r, bridge.flatten())
+    });
+
+    // 3. Pass 1：柔和接触阴影。
+    paint.set_color_rgba8(0, 0, 0, 44);
+    if let Some(shadow) = PathBuilder::from_circle(cx, cy + 0.55, core_r + halo_pad + 0.65) {
+        pixmap.fill_path(&shadow, &paint, FillRule::Winding, body_tf, None);
     }
-    if let Some(halo) = PathBuilder::from_circle(cx, cy, halo_r) {
-        paint.set_color_rgba8(255, 255, 255, 255);
-        pixmap.fill_path(&halo, &paint, FillRule::Winding, tf, None);
+    if let Some((tx, ty, sat_r, _)) = &satellite
+        && let Some(s_shadow) = PathBuilder::from_circle(*tx, *ty + 0.5, *sat_r + halo_pad + 0.55)
+    {
+        pixmap.fill_path(&s_shadow, &paint, FillRule::Winding, tf, None);
     }
-    if let Some(dot) = PathBuilder::from_circle(cx, cy, core_r) {
-        if affectionate {
-            paint.set_color_rgba8(240, 124, 152, 255);
-        } else {
-            paint.set_color_rgba8(0, 0, 0, 255);
-        }
-        pixmap.fill_path(&dot, &paint, FillRule::Winding, tf, None);
+
+    // 4. Pass 2：统一连续的白色外描边（主点、液桥、副滴融为一体，无内部接缝）。
+    paint.set_color_rgba8(255, 255, 255, 255);
+    if let Some((_, _, _, Some(bridge))) = &satellite {
+        pixmap.fill_path(bridge, &paint, FillRule::Winding, tf, None);
+        pixmap.stroke_path(bridge, &paint, &round_stroke(halo_pad * 2.0), tf, None);
+    }
+    if let Some((tx, ty, sat_r, _)) = &satellite
+        && let Some(sat_halo) = PathBuilder::from_circle(*tx, *ty, *sat_r + halo_pad)
+    {
+        pixmap.fill_path(&sat_halo, &paint, FillRule::Winding, tf, None);
+    }
+    if let Some(main_halo) = PathBuilder::from_circle(cx, cy, core_r + halo_pad) {
+        pixmap.fill_path(&main_halo, &paint, FillRule::Winding, body_tf, None);
+    }
+
+    // 5. Pass 3：统一无缝的液态黑墨（或暖粉）主体填充。
+    paint.set_color_rgba8(core_c.0, core_c.1, core_c.2, core_c.3);
+    if let Some((_, _, _, Some(bridge))) = &satellite {
+        pixmap.fill_path(bridge, &paint, FillRule::Winding, tf, None);
+    }
+    if let Some((tx, ty, sat_r, _)) = &satellite
+        && let Some(sat) = PathBuilder::from_circle(*tx, *ty, *sat_r)
+    {
+        pixmap.fill_path(&sat, &paint, FillRule::Winding, tf, None);
+    }
+    if let Some(drop) = PathBuilder::from_circle(cx, cy, core_r) {
+        pixmap.fill_path(&drop, &paint, FillRule::Winding, body_tf, None);
+    }
+
+    // 6. Pass 4：克制的湿润液面光泽高光。
+    let mut spec = PathBuilder::new();
+    spec.move_to(cx - core_r * 0.56, cy - core_r * 0.04);
+    spec.quad_to(
+        cx - core_r * 0.50,
+        cy - core_r * 0.54,
+        cx - core_r * 0.04,
+        cy - core_r * 0.62,
+    );
+    if let Some(path) = spec.finish() {
+        paint.set_color_rgba8(255, 255, 255, 130);
+        pixmap.stroke_path(&path, &paint, &round_stroke(0.9), tf, None);
+    }
+    if let Some(glint) = PathBuilder::from_circle(cx + core_r * 0.16, cy - core_r * 0.42, 0.45) {
+        paint.set_color_rgba8(255, 255, 255, 165);
+        pixmap.fill_path(&glint, &paint, FillRule::Winding, tf, None);
+    }
+    if let Some((tx, ty, sat_r, _)) = &satellite
+        && let Some(s_glint) = PathBuilder::from_circle(
+            *tx - *sat_r * 0.30,
+            *ty - *sat_r * 0.30,
+            (*sat_r * 0.28).max(0.4),
+        )
+    {
+        paint.set_color_rgba8(255, 255, 255, 145);
+        pixmap.fill_path(&s_glint, &paint, FillRule::Winding, tf, None);
     }
 }
 
-/// 绘制修长暖焦糖烤小鱼干（Style B）：竖直细身不挡字，点击轻摆尾。
+/// 绘制修长暖焦糖烤小鱼干（Style B）：竖直细身不挡字，点击轻弹扭身并飘出暖金碎屑。
 fn draw_text(pixmap: &mut Pixmap, tf: Transform, click: f32) {
-    let wag = (click * TAU * 1.5).sin() * 1.3;
+    let t = 1. - click;
+    let fish_tf = if click > 0.005 {
+        let bounce_y = -3.4 * (t * PI).sin() * click.sqrt();
+        let tilt_deg = (click * TAU * 2.5).sin() * 13.0 * click;
+        let sx = 1.0 + 0.14 * (t * PI).sin() * click;
+        let sy = 1.0 - 0.10 * (t * PI).sin() * click;
+        tf.pre_translate(HOTSPOT, 24.0 + bounce_y)
+            .pre_rotate(tilt_deg)
+            .pre_scale(sx, sy)
+            .pre_translate(-HOTSPOT, -24.0)
+    } else {
+        tf
+    };
+    let wag = if click > 0.005 {
+        (click * TAU * 2.5).sin() * 2.6 * click
+    } else {
+        0.
+    };
     let mut body = PathBuilder::new();
     body.move_to(HOTSPOT, 15.2);
     body.cubic_to(26.4, 17.6, 26.3, 25.0, 24.7, 29.0);
@@ -408,16 +588,16 @@ fn draw_text(pixmap: &mut Pixmap, tf: Transform, click: f32) {
     // 1. 干净白边确保深浅编辑器背景下都清晰锐利。
     paint.set_color_rgba8(255, 255, 255, 255);
     for p in [&body_path, &tail_path].into_iter().flatten() {
-        pixmap.stroke_path(p, &paint, &round_stroke(2.7), tf, None);
+        pixmap.stroke_path(p, &paint, &round_stroke(2.7), fish_tf, None);
     }
     // 2. 暖焦糖鱼身与分叉小鱼尾。
     paint.set_color_rgba8(217, 152, 76, 255);
     for p in [&body_path, &tail_path].into_iter().flatten() {
-        pixmap.fill_path(p, &paint, FillRule::Winding, tf, None);
+        pixmap.fill_path(p, &paint, FillRule::Winding, fish_tf, None);
     }
     paint.set_color_rgba8(42, 26, 12, 255);
     for p in [&body_path, &tail_path].into_iter().flatten() {
-        pixmap.stroke_path(p, &paint, &round_stroke(1.1), tf, None);
+        pixmap.stroke_path(p, &paint, &round_stroke(1.1), fish_tf, None);
     }
     // 3. 暖金背脊高光、小黑眼点及高光星点、两条轻微烘烤纹。
     let mut ridge = PathBuilder::new();
@@ -425,15 +605,15 @@ fn draw_text(pixmap: &mut Pixmap, tf: Transform, click: f32) {
     ridge.quad_to(HOTSPOT - 1.1, 22.8, HOTSPOT - 0.65, 26.8);
     if let Some(path) = ridge.finish() {
         paint.set_color_rgba8(248, 214, 148, 215);
-        pixmap.stroke_path(&path, &paint, &round_stroke(0.75), tf, None);
+        pixmap.stroke_path(&path, &paint, &round_stroke(0.75), fish_tf, None);
     }
     if let Some(eye) = PathBuilder::from_circle(HOTSPOT, 17.6, 0.72) {
         paint.set_color_rgba8(28, 18, 10, 255);
-        pixmap.fill_path(&eye, &paint, FillRule::Winding, tf, None);
+        pixmap.fill_path(&eye, &paint, FillRule::Winding, fish_tf, None);
     }
     if let Some(glint) = PathBuilder::from_circle(HOTSPOT - 0.25, 17.35, 0.28) {
         paint.set_color_rgba8(255, 248, 232, 235);
-        pixmap.fill_path(&glint, &paint, FillRule::Winding, tf, None);
+        pixmap.fill_path(&glint, &paint, FillRule::Winding, fish_tf, None);
     }
     let mut stripes = PathBuilder::new();
     for (y, w) in [(21.5, 1.3), (24.6, 1.2)] {
@@ -442,7 +622,25 @@ fn draw_text(pixmap: &mut Pixmap, tf: Transform, click: f32) {
     }
     if let Some(path) = stripes.finish() {
         paint.set_color_rgba8(138, 82, 34, 210);
-        pixmap.stroke_path(&path, &paint, &round_stroke(0.8), tf, None);
+        pixmap.stroke_path(&path, &paint, &round_stroke(0.8), fish_tf, None);
+    }
+    // 4. 点击瞬间从鱼身向外轻飘 3 颗暖金香脆小碎屑，随点击脉冲自然淡出。
+    if click > 0.03 {
+        let spread = t.sqrt();
+        let radius = 1.25 * click.sqrt();
+        let fade = click * click;
+        let halo_a = (fade * 225.).round() as u8;
+        let core_a = (fade * 255.).round() as u8;
+        for (ox, oy) in [(-6.2_f32, -5.5_f32), (6.5, -4.0), (4.8, 3.2)] {
+            let cx = HOTSPOT + ox * spread;
+            let cy = 22.8 + oy * spread;
+            if let Some(crumb) = PathBuilder::from_circle(cx, cy, radius) {
+                paint.set_color_rgba8(255, 250, 235, halo_a);
+                pixmap.stroke_path(&crumb, &paint, &round_stroke(1.1), tf, None);
+                paint.set_color_rgba8(242, 186, 92, core_a);
+                pixmap.fill_path(&crumb, &paint, FillRule::Winding, tf, None);
+            }
+        }
     }
 }
 
@@ -860,5 +1058,59 @@ mod tests {
         let stalk_a = cursor.pixmap().data().to_vec();
         assert!(cursor.update(0.05, false, true, false));
         assert_ne!(stalk_a.as_slice(), cursor.pixmap().data());
+
+        // 小鱼干点击应产生弹跳扭身与暖金碎屑帧差异。
+        cursor.set_shape(CursorShape::Text);
+        cursor.update(0.05, false, false, false);
+        let fish_rest = cursor.pixmap().data().to_vec();
+        cursor.pulse_click();
+        assert!(cursor.update(0.06, false, false, false));
+        assert_ne!(
+            cursor.pixmap().data(),
+            fish_rest.as_slice(),
+            "Text dried fish should animate on click"
+        );
+    }
+
+    #[test]
+    fn liquid_droplet_stretches_spawns_satellite_and_bounces_back() {
+        let mut cursor = Cursor::new(1);
+        let base = cursor.pixmap().data().to_vec();
+        let dt = 1. / 60.;
+        let mut t = 0.;
+
+        // 快速甩动应拉长主露珠并在尾部甩出融球小副滴。
+        for i in 0..8 {
+            t += dt as f64;
+            cursor.moved(100. + i as f64 * 24., 100., t);
+            cursor.update(dt, false, false, false);
+        }
+        assert!(
+            cursor.stretch > 0.2,
+            "fast whip should stretch droplet: {}",
+            cursor.stretch
+        );
+        assert!(
+            cursor.lag_offset.0.hypot(cursor.lag_offset.1) > 2.0,
+            "fast whip should trail a satellite droplet: {:?}",
+            cursor.lag_offset
+        );
+        assert!(cursor.animating());
+        assert_ne!(cursor.pixmap().data(), base.as_slice());
+
+        // 急停后应出现明显果冻压扁回弹，并在 55 帧内完全收敛回圆润静止态。
+        let mut min_stretch = cursor.stretch;
+        for _ in 0..55 {
+            cursor.update(dt, false, false, false);
+            min_stretch = min_stretch.min(cursor.stretch);
+        }
+        assert!(
+            min_stretch < -0.02,
+            "sudden stop should show jelly squash bounce: {min_stretch}"
+        );
+        assert!(!cursor.animating());
+        assert_eq!(cursor.stretch, 0.);
+        assert_eq!(cursor.lag_offset, (0., 0.));
+        assert_eq!(cursor.pixmap().data(), base.as_slice());
     }
 }

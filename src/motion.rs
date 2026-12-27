@@ -58,11 +58,11 @@ struct ScrollReact {
     pitch: f32,
     /// 平滑后的水平滚动方向与强度，范围 [-1, 1]。
     yaw: f32,
-    /// 近期累计滚动强度，超过阈值后抬起前爪交替帮划。
+    /// 近期累计滚动强度，用于控制动作持续时长与划爪速度。
     energy: f32,
-    /// 抬头低头与眼神跟随的整体权重，范围 [0, 1]。
+    /// 抬头低头、眼神跟随与前爪帮划的整体权重，范围 [0, 1]。
     weight: f32,
-    /// 快滚时前爪帮划的混合权重，范围 [0, 1]。
+    /// 双前爪交替帮划的混合权重，范围 [0, 1]。
     paw_weight: f32,
     /// 前爪交替划动相位（弧度），随滚动方向反转。
     paw_phase: f32,
@@ -89,12 +89,18 @@ impl ScrollReact {
         let dy = y.clamp(-6, 6) as f32;
         let step = dy.abs().max(dx.abs());
         self.energy = (self.energy + step).min(12.0);
-        self.pitch = (self.pitch * 0.4 + (dy / 3.0).clamp(-1., 1.) * 0.85).clamp(-1., 1.);
-        self.yaw = (self.yaw * 0.4 + (dx / 3.0).clamp(-1., 1.) * 0.85).clamp(-1., 1.);
+        if dy != 0. {
+            let dir_y = dy.signum() * (0.72 + 0.28 * ((dy.abs() - 1.) / 2.).clamp(0., 1.));
+            self.pitch = (self.pitch * 0.25 + dir_y * 0.85).clamp(-1., 1.);
+        }
+        if dx != 0. {
+            let dir_x = dx.signum() * (0.72 + 0.28 * ((dx.abs() - 1.) / 2.).clamp(0., 1.));
+            self.yaw = (self.yaw * 0.25 + dir_x * 0.85).clamp(-1., 1.);
+        }
         self.weight = 1.0;
     }
 
-    /// 推进滚轮反应衰减与快滚前爪划动相位。
+    /// 推进滚轮反应衰减与前爪划动相位。
     /// @param dt 本帧间隔（秒）
     /// @param awake_allowed 当前状态是否允许叠加清醒滚轮动作
     /// @param paw_allowed 当前状态是否允许抬起前爪帮划（特殊光标互动中禁用避免动作打架）
@@ -118,7 +124,7 @@ impl ScrollReact {
             }
             return;
         }
-        self.energy *= (-dt / 0.32).exp();
+        self.energy *= (-dt / 0.35).exp();
         if self.energy < 0.02 {
             self.energy = 0.;
         }
@@ -128,29 +134,29 @@ impl ScrollReact {
         if self.weight < 0.005 {
             self.weight = 0.;
         }
-        self.pitch *= (-dt / 0.35).exp();
-        self.yaw *= (-dt / 0.35).exp();
-        let paw_target = if paw_allowed {
-            smooth((self.energy - 2.4) / 2.2)
-        } else {
-            0.
-        };
+        self.pitch *= (-dt / 0.48).exp();
+        self.yaw *= (-dt / 0.48).exp();
+        let paw_target = if paw_allowed { self.weight } else { 0. };
         let tau = if paw_target > self.paw_weight {
-            0.08
+            0.045
         } else {
-            0.18
+            0.16
         };
         self.paw_weight += (paw_target - self.paw_weight) * (1. - (-dt / tau).exp());
         if self.paw_weight < 0.005 {
             self.paw_weight = 0.;
         }
         if self.paw_weight > 0.01 {
-            let dir = if self.pitch < -0.05 { -1. } else { 1. };
-            self.paw_phase += dt * (8.5 + 1.4 * self.energy.min(8.0)) * dir;
+            let dir = if self.pitch < -0.05 || (self.pitch.abs() <= 0.05 && self.yaw < -0.05) {
+                -1.
+            } else {
+                1.
+            };
+            self.paw_phase += dt * (10.5 + 1.6 * self.energy.min(8.0)) * dir;
         }
     }
 
-    /// 将轻滚眼神点头、快滚前爪交替帮划或睡梦轻颤耳叠加到局部骨架。
+    /// 将滚轮眼神点头、双前爪交替帮划或睡梦轻颤耳叠加到局部骨架。
     /// @param frame 本帧局部骨架副本
     /// @param clip 当前底层动作
     /// @param speed 当前移动速度，高速跑动时自动收起抬爪动作
@@ -167,32 +173,140 @@ impl ScrollReact {
         if self.weight <= 0.01 && self.paw_weight <= 0.01 {
             return;
         }
-        // 1. 轻滚陪看：抬头/低头并驱动眼球跟随滚动方向。
+        // 1. 抬头/低头眼神跟随：驱动头部与眼球顺着滚动方向明显追看。
         let w = smooth(self.weight) * gaze_scale.clamp(0., 1.);
         if w > 0.01 {
-            frame.angles.1 += (-0.28 * self.pitch) * w;
-            frame.angles.0 += (0.26 * self.yaw) * w;
-            frame.head.1 += (2.8 * self.pitch) * w;
-            frame.face[4] = (frame.face[4] + 0.68 * self.pitch * w).clamp(-1., 1.);
-            frame.face[3] = (frame.face[3] + 0.65 * self.yaw * w).clamp(-1., 1.);
-            frame.ears[0] += 0.12 * w;
-            frame.ears[2] += 0.12 * w;
-            frame.pupil = frame.pupil.max(0.55 * w);
+            frame.angles.1 += (-0.48 * self.pitch) * w;
+            frame.angles.0 += (0.38 * self.yaw) * w;
+            frame.head.1 += (6.5 * self.pitch) * w;
+            frame.chest.1 += (3.2 * self.pitch) * w;
+            frame.face[4] = (frame.face[4] + 0.90 * self.pitch * w).clamp(-1., 1.);
+            frame.face[3] = (frame.face[3] + 0.85 * self.yaw * w).clamp(-1., 1.);
+            frame.ears[0] += (0.24 * self.pitch.abs()) * w;
+            frame.ears[2] += (0.24 * self.pitch.abs()) * w;
+            frame.pupil = frame.pupil.max(0.75 * w);
         }
 
-        // 2. 快滚帮划：双前爪交替抬起配合滚动方向扒拉，停滚平滑收爪。
+        // 2. 双前爪交替帮划：无论轻滚还是快滚均高抬前爪扒拉（露出粉肉垫），停滚平滑收爪。
         let pw = smooth(self.paw_weight) * (1. - smooth((speed - 35.) / 80.));
         if pw > 0.01 {
             for i in 0..2 {
                 let (s, c) = (self.paw_phase + if i == 0 { 0. } else { PI }).sin_cos();
                 let lift = 0.5 + 0.5 * s;
-                frame.paws[i].1 += (10.5 + 11.5 * lift) * pw;
-                frame.paws[i].2 += (15.5 + 5.5 * c) * pw;
-                frame.curl[i] = frame.curl[i].max((0.35 + 0.35 * lift) * pw);
+                frame.paws[i].1 += (15.5 + 16.5 * lift) * pw;
+                frame.paws[i].2 += (19.0 + 7.5 * c) * pw;
+                frame.curl[i] = frame.curl[i].max((0.42 + 0.40 * lift) * pw);
             }
-            frame.chest.2 += 3.2 * pw;
-            frame.chest_roll += 0.07 * self.paw_phase.sin() * pw;
-            frame.tail[3] += 0.38 * self.paw_phase.cos() * pw;
+            frame.chest.2 += 5.5 * pw;
+            frame.chest.1 += 2.5 * pw;
+            frame.chest_roll += 0.14 * self.paw_phase.sin() * pw;
+            frame.tail[3] += 0.55 * self.paw_phase.cos() * pw;
+        }
+    }
+}
+
+#[derive(Default)]
+struct TurnMotion {
+    /// 头部领转偏航（弧度，与实际转身同向），实现“先回头看，身子再跟上”。
+    head_lead: f32,
+    /// 原地小碎步混合权重，范围 [0, 1]。
+    step_weight: f32,
+    /// 原地小碎步交替踩踏相位（弧度）。
+    step_phase: f32,
+    /// 平滑后的当前转身角速度（弧度/秒），用于驱动轻微晃肩与甩尾平衡。
+    turn_rate: f32,
+}
+
+impl TurnMotion {
+    /// @return 当前是否存在需要满帧刷新的回头领转或原地小碎步动画
+    pub fn active(&self) -> bool {
+        self.step_weight > 0.015 || self.head_lead.abs() > 0.015
+    }
+
+    /// 根据本帧显示朝向变化量与目标角差推进“先回头 + 原地小碎步”。
+    /// @param dt 本帧间隔（秒）
+    /// @param delta_yaw 本帧显示朝向的实际变化量（弧度）
+    /// @param lead_err 距离当前转身目标的剩余有符号角差（弧度）
+    /// @param allow 当前状态是否允许叠加原地转身动作
+    pub fn update(&mut self, dt: f32, delta_yaw: f32, lead_err: f32, allow: bool) {
+        if !allow {
+            let decay = (-dt / 0.07).exp();
+            self.head_lead *= decay;
+            self.step_weight *= decay;
+            self.turn_rate *= decay;
+            if self.head_lead.abs() < 0.005 {
+                self.head_lead = 0.;
+            }
+            if self.step_weight < 0.005 {
+                self.step_weight = 0.;
+            }
+            if self.turn_rate.abs() < 0.02 {
+                self.turn_rate = 0.;
+            }
+            return;
+        }
+        let omega = (delta_yaw / dt.max(1e-4)).clamp(-8.0, 8.0);
+        // 1. 头部领转：叠加目标角差与瞬时角速度，先露出半张脸和视线再带身体转正。
+        let raw_lead = (lead_err * 0.55 + omega * 0.16).clamp(-0.62, 0.62);
+        let lead_tau = if raw_lead.abs() > self.head_lead.abs() {
+            0.045
+        } else {
+            0.14
+        };
+        self.head_lead += (raw_lead - self.head_lead) * (1. - (-dt / lead_tau).exp());
+        if self.head_lead.abs() < 0.005 {
+            self.head_lead = 0.;
+        }
+        // 2. 原地小碎步：转身角速度较快时交替轻踩四爪，消除“转盘滑转”质感。
+        let ang_speed = omega.abs();
+        let step_target = smooth((ang_speed - 0.45) / 1.8);
+        let step_tau = if step_target > self.step_weight {
+            0.05
+        } else {
+            0.14
+        };
+        self.step_weight += (step_target - self.step_weight) * (1. - (-dt / step_tau).exp());
+        if self.step_weight < 0.005 {
+            self.step_weight = 0.;
+        }
+        if self.step_weight > 0.01 {
+            self.step_phase += dt * (14.0 + 3.5 * ang_speed.min(5.0));
+        }
+        self.turn_rate += (omega.clamp(-5., 5.) - self.turn_rate) * (1. - (-dt / 0.08).exp());
+        if self.turn_rate.abs() < 0.02 && self.step_weight == 0. {
+            self.turn_rate = 0.;
+        }
+    }
+
+    /// 将先回头领转、原地小碎步、轻微晃肩与甩尾平衡叠加到局部骨架，不改动 root 纵坐标。
+    /// @param frame 本帧局部骨架副本
+    /// @param head_scale 头部领转权重，悬停特殊光标时适当收敛以免与 Interact 注视叠加过度
+    /// @param front_paws_busy 前爪正在执行滚轮大幅帮划时跳过前爪踩步以免动作打架
+    pub fn apply(&self, frame: &mut Frame, head_scale: f32, front_paws_busy: bool) {
+        if self.head_lead.abs() > 0.01 && head_scale > 0.01 {
+            let hl = self.head_lead * head_scale;
+            frame.angles.0 += hl;
+            frame.angles.2 += hl * 0.14;
+            frame.face[3] = (frame.face[3] + hl * 1.45).clamp(-1., 1.);
+            frame.ears[0] += hl * 0.22;
+            frame.ears[2] -= hl * 0.22;
+        }
+        if self.step_weight > 0.01 {
+            let sw = smooth(self.step_weight);
+            let s = self.step_phase.sin().max(0.);
+            let c = (-self.step_phase.sin()).max(0.);
+            let turn_sign = self.turn_rate.signum();
+            for (i, lift) in [(0, s), (3, s), (1, c), (2, c)] {
+                if front_paws_busy && i < 2 {
+                    continue;
+                }
+                frame.paws[i].1 += 5.2 * lift * sw;
+                frame.paws[i].0 += turn_sign * 2.2 * (lift - 0.3) * sw;
+                frame.curl[i] = frame.curl[i].max(0.32 * lift * sw);
+            }
+            frame.chest_roll += (0.09 * self.step_phase.sin() + 0.035 * self.turn_rate) * sw;
+            frame.tail[3] +=
+                (-0.42 * (self.turn_rate / 4.0).clamp(-1., 1.) + 0.22 * self.step_phase.cos()) * sw;
         }
     }
 }
@@ -218,8 +332,6 @@ pub struct Cat {
     interact: Interact,
     /// 上一帧渲染的猫头屏幕中心（逻辑像素），供抚摸判定使用。
     last_head: (f32, f32),
-    /// 静止拍击开始时记录的未缩放留白距离，用于控制扑跳和退步幅度。
-    lunge_dist: f32,
     /// 被动避让退回时的交替小碎步相位。
     avoid_step: f32,
     /// 点击后原地停留，直至指针明显移动或再次开始走跑才重新拉开距离。
@@ -239,6 +351,10 @@ pub struct Cat {
     bug_pounce: Option<(f32, Option<(f32, f32)>)>,
     /// 悬停小瓢虫/小鱼干原地注视时的独立显示朝向，不改写 Chase 内部航向以免打乱留白方向。
     stare_yaw: Option<f32>,
+    /// 向上走停稳处于背影时锁定的侧身斜刹显示朝向，完成后清零。
+    brake_pivot: Option<f32>,
+    /// 原地转身时的先回头领转与小碎步动作器。
+    turn_motion: TurnMotion,
     /// 悬停特殊光标且处于正下方纯背影盲区时，锁定往左(-1)或往右(+1)挪到 3/4 侧身位的方向。
     back_sidestep: Option<f32>,
     /// 猫图层相对追赶位置的留白，单位为缩放前的屏幕像素。
@@ -304,7 +420,6 @@ impl Cat {
             side_len: 0.,
             interact: Interact::default(),
             last_head: (x, y - 35. * scale),
-            lunge_dist: 0.,
             avoid_step: 0.,
             post_click_hold: false,
             click_anchor: (x, y),
@@ -315,6 +430,8 @@ impl Cat {
             ball_target: None,
             bug_pounce: None,
             stare_yaw: None,
+            brake_pivot: None,
+            turn_motion: TurnMotion::default(),
             back_sidestep: None,
             clearance: Self::pointer_clearance(-FRAC_PI_4),
             yaw: -FRAC_PI_4,
@@ -447,9 +564,11 @@ impl Cat {
     /// @param dt 本帧间隔，单位秒
     fn avoid(&mut self, grab: bool, strike: Option<(f32, bool)>, scale: f32, width: f32, dt: f32) {
         // 1. 计算猫原点相对真实指针（或追球时的毛线球）的距离，重合或纯背影时沿安全弧线让开。
+        let moving = matches!(self.clip, Walk | Run) || self.chase.dashing();
         let pounce_contact = self.bug_pounce.is_some_and(|(pt, _)| pt < 0.38);
         let pounce_retreat = self.bug_pounce.is_some_and(|(pt, _)| pt >= 0.38);
-        let contact = grab || strike.is_some() || pounce_contact;
+        let strike_approach = strike.is_some() && (self.fetching || moving);
+        let contact = grab || strike_approach || pounce_contact;
         self.opacity = 1.;
         let s = scale.max(0.35);
         let ref_pt = if self.fetching {
@@ -483,7 +602,6 @@ impl Cat {
         } else {
             actual_dir
         };
-        let moving = matches!(self.clip, Walk | Run) || self.chase.dashing();
         let face_shape = matches!(
             self.cursor_shape,
             CursorShape::Text | CursorShape::Pointer | CursorShape::NotAllowed
@@ -597,8 +715,8 @@ impl Cat {
                 dy = push_dir.1 * min_dist - chase_dy;
             }
         }
-        // 3. 挥爪按 S 曲线扑入目标（追球回拍时仅前探 45% 让前爪够球、身体不压球）。
-        let tau = if let Some((phase, _queued)) = strike {
+        // 3. 追球回拍或奔跑中挥爪时贴近目标（追球仅前探 45%）；静止点击一律原地挥爪不前扑。
+        let tau = if let Some((phase, _queued)) = strike.filter(|_| self.fetching || moving) {
             let approach = smooth(phase / 0.28) * if self.fetching { 0.45 } else { 1.0 };
             dx *= 1. - approach;
             dy *= 1. - approach;
@@ -648,27 +766,10 @@ impl Cat {
         }
     }
 
-    /// 为静止拍击的扑入叠加轻盈小跳，避免平移滑行的僵硬感；点完停在原地不再后退。
+    /// 为被动避让退回叠加轻盈的交替小碎步，避免静止平滑动。
     /// @param frame 本帧局部骨架副本
-    fn apply_lunge(&self, frame: &mut Frame) {
-        if let Some((phase, _queued)) = self.layers.strike_progress()
-            && self.lunge_dist > 12.
-            && self.chase.speed() < 80.
-        {
-            let amp = ((self.lunge_dist - 10.) / 45.).clamp(0., 1.);
-            if phase < 0.38 {
-                let arc = (PI * phase / 0.38).sin() * amp;
-                frame.root.1 += 10. * arc;
-                frame.shadow[0] *= 1. - 0.22 * arc;
-                frame.shadow[1] *= 1. - 0.16 * arc;
-                frame.chest.2 += 4.5 * arc;
-                frame.head.2 += 4.5 * arc;
-                for i in 2..4 {
-                    frame.paws[i].2 -= 7. * arc;
-                    frame.paws[i].1 += 5. * arc;
-                }
-            }
-        } else if self.avoid_step > 0. && matches!(self.clip, Idle | Sit) {
+    fn apply_avoid_step(&self, frame: &mut Frame) {
+        if self.avoid_step > 0. && matches!(self.clip, Idle | Sit) {
             let s = self.avoid_step.sin().max(0.);
             let c = (-self.avoid_step.sin()).max(0.);
             for (i, lift) in [(0, s), (3, s), (1, c), (2, c)] {
@@ -774,6 +875,7 @@ impl Cat {
     pub fn chase_ball(&mut self, x: f32, y: f32, now: f64) {
         self.fetching = true;
         self.back_sidestep = None;
+        self.easter.cancel();
         self.ball_target = Some((x, y));
         self.idle = 0.;
         self.gesture.reset();
@@ -843,12 +945,15 @@ impl Cat {
         if self.post_click_hold && (x - self.click_anchor.0).hypot(y - self.click_anchor.1) > 14. {
             self.post_click_hold = false;
         }
-        if self.grumpy > 0. && distance > 150. {
+        if self.grumpy > 0.
+            && (distance > 150. || (x - self.chase.x).hypot(y - self.chase.y) > 150.)
+        {
             self.grumpy = 0.;
         }
         if !pressed && distance <= threshold {
             return;
         }
+        self.easter.cancel();
         self.moved_this_frame = true;
         self.idle = 0.;
         match self.clip {
@@ -877,6 +982,7 @@ impl Cat {
         if self.clip == Spin {
             return;
         }
+        self.easter.cancel();
         self.idle = 0.;
         if matches!(self.clip, Sleep | LieDown | Wake | Loading) {
             self.switch(Idle, 0.16);
@@ -884,11 +990,12 @@ impl Cat {
         self.layers.meow();
     }
 
-    /// 拍击作为独立动作叠加，冲刺时先排队，接近指针再抬爪。
+    /// 点击互动：左键小瓢虫保留双爪飞扑，其余特殊光标播放原地专属反馈，默认黑点原地挥爪不再前扑。
     pub fn press(&mut self, paw: Clip) {
         if self.clip == Spin {
             return;
         }
+        self.easter.cancel();
         self.back_sidestep = None;
         if paw == Left && self.cursor_shape == CursorShape::Pointer && !self.fetching {
             if self.bug_pounce.is_none() && !self.layers.busy() {
@@ -905,21 +1012,28 @@ impl Cat {
             self.bug_pounce = Some((0., None));
             return;
         }
+        if !self.fetching
+            && !matches!(
+                self.cursor_shape,
+                CursorShape::Default | CursorShape::Crosshair
+            )
+        {
+            self.idle = 0.;
+            self.grumpy = 0.;
+            self.gesture.reset();
+            self.chase.cancel_turn();
+            if matches!(self.clip, Sleep | LieDown) {
+                self.switch(Idle, 0.13);
+            }
+            self.interact.trigger_click(self.cursor_shape);
+            return;
+        }
         self.update_side_dir();
         if !self.layers.busy() {
             self.side_len = self.clearance.0.hypot(self.clearance.1);
         }
         self.idle = 0.;
         self.grumpy = 0.;
-        self.post_click_hold = true;
-        self.click_anchor = self.target;
-        if !self.layers.busy() {
-            self.lunge_dist = if self.chase.speed() < 80. {
-                self.clearance.0.hypot(self.clearance.1)
-            } else {
-                0.
-            };
-        }
         self.gesture.reset();
         self.chase.cancel_turn();
         if !matches!(self.clip, Idle | Walk | Run) {
@@ -930,6 +1044,7 @@ impl Cat {
 
     /// 拖拽开始时释放拍击队列，将球的大小转换为前爪抬起高度。
     pub fn grab(&mut self, height: f64, dy: f64) {
+        self.easter.cancel();
         self.bug_pounce = None;
         self.back_sidestep = None;
         self.idle = 0.;
@@ -942,7 +1057,7 @@ impl Cat {
         self.layers.grab(height, dy);
     }
 
-    /// 滚轮互动：轻滚抬头低头陪看，快滚抬前爪帮划；睡眠/趴下时仅轻颤耳尖不吵醒。
+    /// 滚轮互动：统一触发抬头/低头眼神跟随与双前爪交替帮划；睡眠/趴下时仅轻颤耳尖不吵醒。
     pub fn scroll(&mut self, x: i32, y: i32) {
         if self.clip == Spin || self.layers.busy() || (x, y) == (0, 0) {
             return;
@@ -951,6 +1066,7 @@ impl Cat {
             self.scroll_react.push(x, y, true);
             return;
         }
+        self.easter.cancel();
         self.idle = 0.;
         self.grumpy = 0.;
         self.scroll_react.push(x, y, false);
@@ -968,6 +1084,7 @@ impl Cat {
                     && !self.easter.active()
                     && !self.interact.animating()
                     && !self.scroll_react.active()
+                    && !self.turn_motion.active()
                     && self.bug_pounce.is_none()
                     && self.grumpy <= 0.
                     && !self.chase.turning() =>
@@ -1092,7 +1209,8 @@ impl Cat {
         }
         self.chase
             .set_drag_offset(if held { self.layers.offset() } else { 0. }, dt);
-        self.idle = if std::mem::take(&mut self.moved_this_frame)
+        let moved = std::mem::take(&mut self.moved_this_frame);
+        self.idle = if moved
             || held
             || self.fetching
             || self.hunt.active()
@@ -1180,6 +1298,10 @@ impl Cat {
             speed
         };
         // 悬停小瓢虫、小鱼干、小黄瓜或毛线团时仅转动显示朝向盯住目标，不改写 Chase 内部航向。
+        // 休息转身期间 Chase 返回的是绕指针公转的虚拟线速度，显示层判定需排除该公转速度。
+        let move_speed = if self.chase.turning() { 0. } else { speed };
+        let prev_display_yaw = self.yaw;
+        let mut turn_lead_err = 0.0_f32;
         let mut gaze = (0., 0.);
         if free
             && matches!(
@@ -1190,12 +1312,17 @@ impl Cat {
                     | CursorShape::Wait
             )
             && matches!(self.clip, Idle | Sit)
-            && speed < 45.
+            && move_speed < 45.
         {
+            self.brake_pivot = None;
             let (cat_x, cat_y) = self.position(scale);
             let (gx, gy) = (self.target.0 - cat_x, (self.target.1 - cat_y) / SIN);
             if gx.hypot(gy) > 16.0 {
-                let aim = gx.atan2(gy);
+                let mut aim = gx.atan2(gy);
+                if self.cursor_shape == CursorShape::Text && self.scroll_react.active() {
+                    // 在输入框悬停小鱼干时滚轮，把朝向收拢到前侧 ±60°，让眼神和帮划前爪不被背影遮挡；停滚后恢复盯住小鱼干。
+                    aim = aim.clamp(-1.05, 1.05);
+                }
                 let mut cur = self.stare_yaw.unwrap_or(self.chase.yaw);
                 let diff = (aim - cur).sin().atan2((aim - cur).cos());
                 if self.bug_pounce.is_none_or(|(pt, _)| pt < 0.08) {
@@ -1209,22 +1336,99 @@ impl Cat {
                 }
                 self.stare_yaw = Some(cur);
                 let rem = (aim - cur).sin().atan2((aim - cur).cos());
+                turn_lead_err = rem;
                 let dy_screen = self.target.1 - cat_y;
                 let pitch = (-dy_screen / (100. * scale.max(0.35))).clamp(-0.8, 0.8);
                 gaze = (rem, pitch);
             }
-        } else if let Some(mut cur) = self.stare_yaw {
-            let diff = (self.chase.yaw - cur)
-                .sin()
-                .atan2((self.chase.yaw - cur).cos());
-            if diff.abs() < 0.02 {
-                self.stare_yaw = None;
-            } else {
-                let step = diff * (1. - (-dt / 0.14).exp());
+        } else if free
+            && self.scroll_react.active()
+            && matches!(self.clip, Idle | Sit)
+            && move_speed < 45.
+        {
+            self.brake_pivot = None;
+            // 滚轮互动时若正背对屏幕，原地平滑转到前侧 3/4 视角，不改写 Chase 内部航向也不触发位移漂移。
+            let mut cur = self.stare_yaw.unwrap_or(self.chase.yaw);
+            if cur.cos() < 0.55 {
+                let side = if PI - cur.abs() > 0.12 {
+                    cur.signum()
+                } else if self.position(scale).0 < width * 0.25 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let aim = side * 0.72_f32;
+                let diff = (aim - cur).sin().atan2((aim - cur).cos());
+                let step = diff * (1. - (-dt / 0.095).exp());
                 cur = (cur + step).sin().atan2((cur + step).cos());
                 self.stare_yaw = Some(cur);
+                turn_lead_err = (aim - cur).sin().atan2((aim - cur).cos());
+            }
+        } else if free
+            && matches!(self.clip, Idle | Sit)
+            && move_speed < 45.
+            && !self.hunt.active()
+            && self.bug_pounce.is_none()
+            && (self.brake_pivot.is_some()
+                || self.stare_yaw.unwrap_or(self.chase.yaw).cos() < -0.15)
+        {
+            // 向上走停稳仍处于纯背影时，顺势在显示层斜刹到 3/4 侧身位，露出半张脸和耳朵。
+            let mut cur = self.stare_yaw.unwrap_or(self.chase.yaw);
+            let cat_x = self.position(scale).0;
+            let aim = *self.brake_pivot.get_or_insert_with(|| {
+                let side = if PI - cur.abs() > 0.12 {
+                    cur.signum()
+                } else if cat_x < width * 0.25 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                side * 1.10
+            });
+            let diff = (aim - cur).sin().atan2((aim - cur).cos());
+            let step = diff * (1. - (-dt / 0.13).exp());
+            cur = (cur + step).sin().atan2((cur + step).cos());
+            self.stare_yaw = Some(cur);
+            turn_lead_err = (aim - cur).sin().atan2((aim - cur).cos());
+            if turn_lead_err.abs() < 0.04 {
+                self.brake_pivot = None;
+            }
+        } else {
+            self.brake_pivot = None;
+            if let Some(mut cur) = self.stare_yaw {
+                let should_restore = matches!(self.clip, Walk | Run)
+                    || self.chase.dashing()
+                    || move_speed > 20.
+                    || self.chase.yaw.cos() >= cur.cos() - 0.05;
+                if should_restore {
+                    let diff = (self.chase.yaw - cur)
+                        .sin()
+                        .atan2((self.chase.yaw - cur).cos());
+                    if diff.abs() < 0.02 {
+                        self.stare_yaw = None;
+                    } else {
+                        let step = diff * (1. - (-dt / 0.14).exp());
+                        cur = (cur + step).sin().atan2((cur + step).cos());
+                        self.stare_yaw = Some(cur);
+                    }
+                }
             }
         }
+        let next_display_yaw = if self.clip == Spin {
+            self.yaw
+        } else {
+            self.stare_yaw.unwrap_or(self.chase.yaw)
+        };
+        let delta_yaw = (next_display_yaw - prev_display_yaw)
+            .sin()
+            .atan2((next_display_yaw - prev_display_yaw).cos());
+        let allow_turn_motion = free
+            && matches!(self.clip, Idle | Sit)
+            && move_speed < 45.
+            && !self.hunt.active()
+            && self.bug_pounce.is_none();
+        self.turn_motion
+            .update(dt, delta_yaw, turn_lead_err, allow_turn_motion);
         // 3. 给飞扑留出着陆空间，离地后允许指针移走。悬停特殊光标时不触发突兀飞扑。
         let (x, y) = self.target;
         let room = x.min(width - x).min(y).min(height - y) > 70. * scale;
@@ -1251,12 +1455,16 @@ impl Cat {
                 self.cursor_shape,
                 CursorShape::Default | CursorShape::Crosshair
             );
+        let scroll_paws_ok = matches!(
+            self.cursor_shape,
+            CursorShape::Default | CursorShape::Crosshair | CursorShape::Text
+        );
         self.scroll_react.update(
             dt,
             free && self.bug_pounce.is_none()
                 && !self.hunt.active()
                 && matches!(self.clip, Idle | Sit | Walk | Run),
-            !busy_interact,
+            scroll_paws_ok,
         );
         let grooming = self.rest.update(
             self.behaviors.rest && free && !busy_interact && self.clip == Sit,
@@ -1275,6 +1483,7 @@ impl Cat {
                 && !self.hunt.active()
                 && !busy_interact
                 && !grooming
+                && !moved
                 && self.grumpy <= 0.,
         );
         // 4. 走跑由实际位移驱动，独立动作使用各自的收尾和衔接时长。
@@ -1394,7 +1603,7 @@ impl Cat {
         {
             self.intro = None;
         }
-        self.apply_lunge(&mut frame);
+        self.apply_avoid_step(&mut frame);
         self.apply_bug_pounce(&mut frame);
         self.pet.apply(&mut frame);
         self.hunt.apply(&mut frame);
@@ -1446,18 +1655,42 @@ impl Cat {
                 && self.grumpy <= 0.,
         );
         if !held && !self.layers.busy() && self.bug_pounce.is_none() {
+            let scroll_paws_ok = matches!(
+                self.cursor_shape,
+                CursorShape::Default | CursorShape::Crosshair | CursorShape::Text
+            );
             let gaze_scale = if matches!(
                 self.cursor_shape,
                 CursorShape::Pointer | CursorShape::NotAllowed
             ) {
                 0.
-            } else if busy_interact {
+            } else if scroll_paws_ok {
+                1.0
+            } else {
                 0.45
+            };
+            self.scroll_react
+                .apply(&mut frame, self.clip, move_speed, gaze_scale);
+        }
+        if !held
+            && !self.layers.busy()
+            && self.bug_pounce.is_none()
+            && matches!(self.clip, Idle | Sit)
+        {
+            let head_scale = if matches!(
+                self.cursor_shape,
+                CursorShape::Pointer
+                    | CursorShape::Text
+                    | CursorShape::NotAllowed
+                    | CursorShape::Wait
+            ) {
+                0.35
             } else {
                 1.0
             };
-            self.scroll_react
-                .apply(&mut frame, self.clip, speed, gaze_scale);
+            let front_paws_busy = self.scroll_react.paw_weight > 0.25;
+            self.turn_motion
+                .apply(&mut frame, head_scale, front_paws_busy);
         }
         let mut pose = frame.solve().project(0.);
         pose.pads = self.behaviors.details;
@@ -1631,60 +1864,97 @@ mod tests {
     }
 
     #[test]
-    fn stationary_click_lunges_with_hop_and_stays_put_until_move() {
+    fn stationary_click_swipes_in_place_without_lunging_forward() {
         let mut c = Cat::new(400., 300., 0.78);
         c.behaviors.rest = false;
+        c.behaviors.hunt = false;
         let dt = 1. / 60.;
         let mut t = 0.;
         for _ in 0..50 {
             t += dt;
             c.advance(dt, t, 1200., 800., 0.78, false);
         }
-        let base_gap = (c.position(0.78).0 - c.chase.x).hypot(c.position(0.78).1 - c.chase.y);
+        let start_pos = c.position(0.78);
+        let base_gap = (start_pos.0 - c.chase.x).hypot(start_pos.1 - c.chase.y);
         assert!(base_gap > 15., "base_gap={base_gap}");
 
-        c.press(Left);
-        let mut saw_hop = false;
-        let mut hit_gap = f32::INFINITY;
-        let mut frame_one_gap = 0.;
-        for i in 1..=35 {
-            t += dt;
-            let pose = c.advance(dt, t, 1200., 800., 0.78, false);
-            let gap = (c.position(0.78).0 - c.chase.x).hypot(c.position(0.78).1 - c.chase.y);
-            if i == 1 {
-                frame_one_gap = gap;
-            }
-            if let Some((phase, _)) = c.layers.strike_progress() {
-                if phase < 0.38 && pose.shape[2] > 2. {
-                    saw_hop = true;
+        for paw in [Left, Right] {
+            c.press(paw);
+            let mut saw_strike = false;
+            for _ in 0..35 {
+                t += dt;
+                c.advance(dt, t, 1200., 800., 0.78, false);
+                if c.layers.strike_progress().is_some() {
+                    saw_strike = true;
                 }
-                if (0.35..=0.45).contains(&phase) {
-                    hit_gap = hit_gap.min(gap);
-                }
+                let pos = c.position(0.78);
+                let drift = (pos.0 - start_pos.0).hypot(pos.1 - start_pos.1);
+                assert!(
+                    drift < 1.5,
+                    "{paw:?} click should stay in place without lunging: drift={drift:.2}"
+                );
+            }
+            assert!(saw_strike, "{paw:?} click should still swipe paw");
+            // 点完后静置 30 帧也不得前扑或后滑。
+            for _ in 0..30 {
+                t += dt;
+                c.advance(dt, t, 1200., 800., 0.78, false);
+                let pos = c.position(0.78);
+                let drift = (pos.0 - start_pos.0).hypot(pos.1 - start_pos.1);
+                assert!(
+                    drift < 1.5,
+                    "cat drifted after {paw:?} click: drift={drift:.2}"
+                );
             }
         }
-        assert!(
-            frame_one_gap > base_gap * 0.5,
-            "should not snap on frame 1: {frame_one_gap} vs {base_gap}"
-        );
-        assert!(saw_hop && hit_gap < 2., "hop={saw_hop} hit={hit_gap}");
+    }
 
-        // 点完鼠标不动时应留在原地，不往后滑。
-        for _ in 0..30 {
-            t += dt;
-            c.advance(dt, t, 1200., 800., 0.78, false);
-            let gap = (c.position(0.78).0 - c.chase.x).hypot(c.position(0.78).1 - c.chase.y);
-            assert!(gap < 1., "cat slid backward after click: gap={gap}");
+    #[test]
+    fn special_cursor_clicks_play_in_place_reactions_without_lunging() {
+        let scale = 0.55;
+        let dt = 1. / 60.;
+        for (shape, paw) in [
+            (CursorShape::Text, Left),
+            (CursorShape::Text, Right),
+            (CursorShape::NotAllowed, Left),
+            (CursorShape::Wait, Left),
+            (CursorShape::Pointer, Right),
+        ] {
+            let mut c = Cat::new(300., 300., scale);
+            c.behaviors.rest = false;
+            c.behaviors.hunt = false;
+            let mut t = 0.;
+            for i in 1..=30 {
+                t += dt;
+                c.moved(300. + i as f32 * 4., 300., false, t);
+                c.advance(dt, t, 1200., 800., scale, false);
+            }
+            c.set_cursor_shape(shape);
+            for _ in 0..45 {
+                t += dt;
+                c.advance(dt, t, 1200., 800., scale, false);
+            }
+            let start_pos = c.position(scale);
+            c.press(paw);
+            assert!(
+                c.interact.animating(),
+                "{shape:?} {paw:?} click should trigger in-place reaction"
+            );
+            for _ in 0..35 {
+                t += dt;
+                c.advance(dt, t, 1200., 800., scale, false);
+                assert!(
+                    c.layers.strike_progress().is_none(),
+                    "{shape:?} {paw:?} click must not trigger generic strike slap"
+                );
+                let pos = c.position(scale);
+                let drift = (pos.0 - start_pos.0).hypot(pos.1 - start_pos.1);
+                assert!(
+                    drift < 1.5,
+                    "{shape:?} {paw:?} click should not lunge or drift: drift={drift:.2}"
+                );
+            }
         }
-
-        // 指针明显移动后，才平滑恢复避让留白。
-        for i in 1..=45 {
-            t += dt;
-            c.moved(400. + i as f32 * 2., 300., false, t);
-            c.advance(dt, t, 1200., 800., 0.78, false);
-        }
-        let resumed_gap = (c.position(0.78).0 - c.chase.x).hypot(c.position(0.78).1 - c.chase.y);
-        assert!(resumed_gap > 12., "resumed_gap={resumed_gap}");
     }
 
     #[test]
@@ -2134,7 +2404,7 @@ mod tests {
     }
 
     #[test]
-    fn scroll_tracks_gaze_gently_swipes_paws_fast_and_keeps_sleep() {
+    fn scroll_swipes_paws_on_any_step_and_keeps_sleep() {
         let mut c = Cat::new(400., 400., 0.78);
         c.behaviors.rest = false;
         c.behaviors.hunt = false;
@@ -2147,23 +2417,32 @@ mod tests {
         }
         assert_eq!(c.clip, Sit);
 
-        // 1. 轻滚向上：保持坐姿不翻滚，抬头眼珠向上追，前爪不抬起。
+        // 1. 单格向上轻滚：保持坐姿不翻滚，抬头眼珠向上追并立即触发大幅度双前爪帮划。
         c.scroll(0, 1);
         t += dt;
         let up_pose = c.advance(dt, t, 1200., 800., 0.78, false);
         assert_eq!(c.clip, Sit);
         assert!(
             up_pose.face[4] > 0.15,
-            "gentle scroll up should look up: {}",
+            "single scroll up should look up: {}",
             up_pose.face[4]
         );
         assert!(
-            c.scroll_react.paw_weight < 0.05,
-            "gentle scroll should keep paws down: {}",
+            c.scroll_react.paw_weight > 0.2,
+            "single scroll up should start lifting paws immediately: {}",
+            c.scroll_react.paw_weight
+        );
+        for _ in 0..6 {
+            t += dt;
+            c.advance(dt, t, 1200., 800., 0.78, false);
+        }
+        assert!(
+            c.scroll_react.paw_weight > 0.7,
+            "single scroll up should reach full paw swipe: {}",
             c.scroll_react.paw_weight
         );
 
-        // 2. 轻滚向下：眼珠转向下方追看。
+        // 2. 单格向下滚：眼珠转向下方追看且保持抬爪帮划。
         for _ in 0..2 {
             c.scroll(0, -1);
             t += dt;
@@ -2172,8 +2451,13 @@ mod tests {
         assert_eq!(c.clip, Sit);
         assert!(
             down_pose.face[4] < -0.15,
-            "gentle scroll down should look down: {}",
+            "single scroll down should look down: {}",
             down_pose.face[4]
+        );
+        assert!(
+            c.scroll_react.paw_weight > 0.4,
+            "single scroll down should keep paws lifted: {}",
+            c.scroll_react.paw_weight
         );
 
         // 3. 连续快滚：不翻滚，双前爪抬起交替帮划，停滚后平滑回落归零。
@@ -2188,7 +2472,7 @@ mod tests {
             "brisk scroll should lift front paws: {}",
             c.scroll_react.paw_weight
         );
-        for _ in 0..160 {
+        for _ in 0..220 {
             t += dt;
             c.advance(dt, t, 1200., 800., 0.78, false);
         }
@@ -2248,6 +2532,218 @@ mod tests {
             err_cuc < 0.35,
             "cat should stare at cucumber: aim={aim_cuc:.2} yaw={:.2} err={err_cuc:.2}",
             c2.yaw
+        );
+
+        // 6. 默认光标下向上走停后：底层 Chase 仍在背身，显示层顺势侧身斜刹并叠加回头领转与小碎步，
+        // 滚轮时继续原地转向正面且全程无垂直漂移，停滚后不重新背过身去并完全收势。
+        let mut c3 = Cat::new(400., 400., 0.55);
+        c3.behaviors.rest = false;
+        c3.behaviors.hunt = false;
+        let mut t3 = 0.;
+        for i in 1..=30 {
+            t3 += dt;
+            c3.moved(400., 400. - i as f32 * 4., false, t3);
+            c3.advance(dt, t3, 1200., 800., 0.55, false);
+        }
+        let mut stop_pos = None;
+        let mut max_head_lead = 0.0_f32;
+        let mut max_step_weight = 0.0_f32;
+        for _ in 0..42 {
+            t3 += dt;
+            c3.advance(dt, t3, 1200., 800., 0.55, false);
+            if stop_pos.is_none() && matches!(c3.clip, Idle | Sit) && c3.chase.speed() < 45. {
+                stop_pos = Some(c3.position(0.55));
+            }
+            max_head_lead = max_head_lead.max(c3.turn_motion.head_lead.abs());
+            max_step_weight = max_step_weight.max(c3.turn_motion.step_weight);
+        }
+        let stop_pos = stop_pos.expect("cat should settle into Idle/Sit after walking up");
+        assert!(
+            c3.chase.yaw.cos() < -0.5,
+            "precondition: Chase should still end facing away after walking up: chase_yaw={:.2} cos={:.2}",
+            c3.chase.yaw,
+            c3.chase.yaw.cos()
+        );
+        assert!(
+            c3.yaw.cos() > 0.25,
+            "brake pivot should turn display yaw out of pure back view: yaw={:.2} cos={:.2}",
+            c3.yaw,
+            c3.yaw.cos()
+        );
+        assert!(
+            max_head_lead > 0.15,
+            "turning out of back view should lead with head: max_head_lead={max_head_lead:.3}"
+        );
+        assert!(
+            max_step_weight > 0.25,
+            "turning out of back view should trigger in-place stepping: max_step_weight={max_step_weight:.3}"
+        );
+        assert!(
+            (c3.position(0.55).1 - stop_pos.1).abs() < 1.5,
+            "brake pivot must not drift vertically: stop_y={:.2} end_y={:.2}",
+            stop_pos.1,
+            c3.position(0.55).1
+        );
+        for _ in 0..25 {
+            c3.scroll(0, -2);
+            t3 += dt;
+            c3.advance(dt, t3, 1200., 800., 0.55, false);
+        }
+        assert!(
+            c3.yaw.cos() > 0.55,
+            "scrolling while facing away should turn cat forward: yaw={:.2} cos={:.2}",
+            c3.yaw,
+            c3.yaw.cos()
+        );
+        for _ in 0..20 {
+            t3 += dt;
+            c3.advance(dt, t3, 1200., 800., 0.55, false);
+        }
+        assert!(
+            c3.yaw.cos() > 0.55,
+            "cat should stay facing forward after scrolling stops: yaw={:.2} cos={:.2}",
+            c3.yaw,
+            c3.yaw.cos()
+        );
+        assert!(
+            (c3.position(0.55).1 - stop_pos.1).abs() < 1.5,
+            "turning forward on scroll must not drift vertically: stop_y={:.2} end_y={:.2}",
+            stop_pos.1,
+            c3.position(0.55).1
+        );
+        for _ in 0..60 {
+            t3 += dt;
+            c3.advance(dt, t3, 1200., 800., 0.55, false);
+        }
+        assert!(
+            !c3.turn_motion.active(),
+            "turn motion should fully settle after stopping turn: head_lead={:.3} step_weight={:.3}",
+            c3.turn_motion.head_lead,
+            c3.turn_motion.step_weight
+        );
+    }
+
+    #[test]
+    fn easter_pet_grumpy_and_wake_never_get_stuck_or_teleport_on_move() {
+        let dt = 1. / 60.;
+
+        // 1. 清醒彩蛋触发后移动鼠标 600px：立即打断彩蛋、途经奔跑、单帧不瞬移且最终追上。
+        let mut c = Cat::new(300., 400., 0.78);
+        c.behaviors.rest = false;
+        c.behaviors.hunt = false;
+        c.behaviors.easter = true;
+        c.easter.skip_warmup();
+        let mut t = 0.;
+        for _ in 0..420 {
+            t += dt;
+            c.advance(dt, t, 1600., 900., 0.78, false);
+            if c.easter.active() {
+                break;
+            }
+        }
+        assert!(c.easter.active(), "precondition: easter egg should trigger");
+        let mut prev = c.position(0.78);
+        let mut saw_run = false;
+        let mut max_step = 0.0_f32;
+        for i in 1..=200 {
+            t += dt;
+            if i == 1 {
+                c.moved(900., 400., false, t);
+            }
+            c.advance(dt, t, 1600., 900., 0.78, false);
+            if i == 1 {
+                assert!(
+                    !c.easter.active(),
+                    "moving pointer must cancel easter egg immediately"
+                );
+            }
+            saw_run |= c.clip == Run;
+            let pos = c.position(0.78);
+            max_step = max_step.max((pos.0 - prev.0).hypot(pos.1 - prev.1));
+            prev = pos;
+        }
+        assert!(
+            saw_run,
+            "cat should run toward distant pointer after easter"
+        );
+        assert!(
+            max_step < 32.0,
+            "cat teleported after easter cancel: max_step={max_step:.2}"
+        );
+        assert!(
+            (c.chase.x - 900.).hypot(c.chase.y - 400.) < 45.,
+            "cat should reach pointer after easter cancel: ({:.1}, {:.1})",
+            c.chase.x,
+            c.chase.y
+        );
+
+        // 2. grumpy > 0 时平滑每次移走 15px 共 300px：解除生气并平滑追上，不卡住不瞬移。
+        let mut c2 = Cat::new(300., 400., 0.78);
+        c2.behaviors.rest = false;
+        c2.behaviors.hunt = false;
+        c2.behaviors.easter = true;
+        c2.grumpy = 3.0;
+        let mut t2 = 0.;
+        let mut prev2 = c2.position(0.78);
+        let mut max_step2 = 0.0_f32;
+        for i in 1..=20 {
+            t2 += dt;
+            c2.moved(300. + i as f32 * 15., 400., false, t2);
+            c2.advance(dt, t2, 1600., 900., 0.78, false);
+            let pos = c2.position(0.78);
+            max_step2 = max_step2.max((pos.0 - prev2.0).hypot(pos.1 - prev2.1));
+            prev2 = pos;
+        }
+        assert_eq!(c2.grumpy, 0., "smoothly moving away should clear grumpy");
+        for _ in 0..120 {
+            t2 += dt;
+            c2.advance(dt, t2, 1600., 900., 0.78, false);
+            let pos = c2.position(0.78);
+            max_step2 = max_step2.max((pos.0 - prev2.0).hypot(pos.1 - prev2.1));
+            prev2 = pos;
+        }
+        assert!(
+            max_step2 < 32.0,
+            "cat teleported after clearing grumpy: max_step2={max_step2:.2}"
+        );
+        assert!(
+            (c2.chase.x - 600.).hypot(c2.chase.y - 400.) < 45.,
+            "cat should catch up after clearing grumpy: ({:.1}, {:.1})",
+            c2.chase.x,
+            c2.chase.y
+        );
+
+        // 3. 睡觉 Wake 期间移远 600px：起身后平滑奔跑而非瞬移。
+        let mut c3 = Cat::new(300., 400., 0.78);
+        c3.behaviors.rest = false;
+        c3.behaviors.hunt = false;
+        let mut t3 = 0.;
+        for _ in 0..260 {
+            t3 += dt;
+            c3.advance(dt, t3, 1600., 900., 0.78, false);
+        }
+        assert_eq!(c3.clip, Sleep);
+        let mut prev3 = c3.position(0.78);
+        let mut max_step3 = 0.0_f32;
+        for i in 1..=200 {
+            t3 += dt;
+            if i == 1 {
+                c3.moved(900., 400., false, t3);
+            }
+            c3.advance(dt, t3, 1600., 900., 0.78, false);
+            let pos = c3.position(0.78);
+            max_step3 = max_step3.max((pos.0 - prev3.0).hypot(pos.1 - prev3.1));
+            prev3 = pos;
+        }
+        assert!(
+            max_step3 < 32.0,
+            "cat teleported after waking up: max_step3={max_step3:.2}"
+        );
+        assert!(
+            (c3.chase.x - 900.).hypot(c3.chase.y - 400.) < 45.,
+            "cat should catch up after waking up: ({:.1}, {:.1})",
+            c3.chase.x,
+            c3.chase.y
         );
     }
 

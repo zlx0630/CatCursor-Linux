@@ -86,7 +86,7 @@ sudo udevadm trigger --subsystem-match=input
 - `src/gesture.rs` 识别折返和快速画圈，`src/chase.rs` 计算速度预测、转身和急停。
 - `src/motion.rs` 调度基础动作和过渡，`src/layers.rs` 叠加拍击、抓球、发声、视线和身体惯性，`src/gait.rs` 处理步幅、腾空、落爪与补步。
 - `src/details.rs`、`src/hunt.rs`、`src/rest.rs`、`src/pet.rs` 和 `src/easter.rs` 分别实现微动作细节、捕猎飞扑、坐姿随机待机动作、抚摸互动以及待机/睡眠彩蛋。
-- `src/cursor.rs` 与 `src/interact.rs` 实现单套猫系多形态指针及对应的活态三维骨架互动：默认保留简洁黑点（含柔和阴影、点击回弹轻圈、捕猎蓄力微颤、抚摸/撒娇暖粉及极短甩动残影）；`Text` 为修长暖焦糖烤小鱼干，猫原地盯住流口水并在脚下汇出随时间扩大的水潭（`Prop::Drool`，移开后清零，抑制飞扑与入睡）；`Pointer` 为迷你七星瓢虫，猫下腰翘臀扭屁股死盯目标，左键触发双爪飞扑按住并轻跳回退；`Wait` 为旋转迷你毛线团并让猫盯球交替轻拨；`NotAllowed` 为迷你小黄瓜并让猫惊吓炸毛弓背（`Prop::Spook`，点击摇头拒绝）；`Resize` / `Move` 时双爪扒边随拖动发力。从正下方纯背影进入 `Text` / `Pointer` / `NotAllowed` 时会沿安全外弧就近侧移到 3/4 侧身位；滚轮轻滚抬头低头陪看、快滚抬爪帮划且不吵醒睡猫。安装新版 `kwin-effect` 并注销重登后，插件通过 `/catcursor` `org.catcursor.PointerBridge.Shape` 推送实时光标形状。
+- `src/cursor.rs` 与 `src/interact.rs` 实现单套猫系多形态指针及对应的活态三维骨架互动：默认保留液态小黑点（移动顺速拉长并带融球小副滴、急停 Q 弹回弹、点击泛轻圈、捕猎微颤、抚摸/撒娇转暖粉，左右点击原地挥爪不再前扑）；`Text` 为修长暖焦糖烤小鱼干，猫原地盯住流口水并在脚下汇出随时间扩大的水潭（`Prop::Drool`，移开后清零，抑制飞扑与入睡，点击鱼干轻弹躲闪、猫原地单爪伸出偷够不到再委屈撇耳舔嘴甩尾）；`Pointer` 为迷你七星瓢虫，猫下腰翘臀扭屁股死盯目标，左键保留双爪飞扑按住并轻跳回退、右键歪头逗弄；`Wait` 为旋转迷你毛线团并让猫盯球交替轻拨（点击双爪急拍催促）；`NotAllowed` 为迷你小黄瓜并让猫惊吓炸毛弓背（`Prop::Spook`，点击原地惊跳摇头拒绝）；`Resize` / `Move` 时双爪扒边随拖动发力（点击用力扒紧蓄力）。从正下方纯背影进入 `Text` / `Pointer` / `NotAllowed` 时会沿安全外弧就近侧移到 3/4 侧身位；向上停稳顺势斜刹至侧身位，原地转身采用“先回头看 + 小碎步带身”表现且零漂移；滚轮统一触发抬头/低头眼神跟随与双前爪交替帮划（背身时原地转向前侧且不吵醒睡猫）。安装新版 `kwin-effect` 并注销重登后，插件通过 `/catcursor` `org.catcursor.PointerBridge.Shape` 推送实时光标形状。
 - `src/rig.rs` 和 `src/rig/solve.rs` 在每帧混合局部姿态后求解三维关节。`src/paint.rs` 和 `src/paint/face.rs` 使用 tiny-skia 绘制。轮廓、遮挡细边、阴影和条纹与原版 Canvas 仍有细微差异。
 - `src/yarn.rs` 计算毛线球旋转、尾线、反弹与淡出。`src/tray.rs` 管理托盘和用户偏好。
 

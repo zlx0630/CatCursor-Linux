@@ -64,6 +64,17 @@ impl Easter {
             .is_some_and(|(kind, _)| !matches!(kind, Kind::Dream))
     }
 
+    /// 立即打断当前正在播放的彩蛋（不重置冷却与预热），避免冻结身体导致卡住。
+    pub fn cancel(&mut self) {
+        self.current = None;
+    }
+
+    #[cfg(test)]
+    pub fn skip_warmup(&mut self) {
+        self.warmup = 0.;
+        self.cooldown = 0.;
+    }
+
     /// 推进彩蛋状态机，在闲置或睡眠时按间隔随机触发。
     /// @param clip 当前基础动作
     /// @param idle 当前已静止秒数

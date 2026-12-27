@@ -49,6 +49,8 @@ pub struct Chase {
     dash: Option<Dash>,
     /// 冲刺中原版将休息计时上限设为 50 毫秒，结束后仍需至少 450 毫秒才能转身。
     face_after: f64,
+    /// 上一帧是否被原地动作冻结；恢复时若离目标较远则平滑起跑而非瞬移。
+    frozen: bool,
     speed: f64,
     forward: f64,
     /// 摇动时的平滑中心（屏幕像素）和中心权重，零表示正常追踪。
@@ -100,17 +102,19 @@ impl Chase {
             facing: None,
             dash: None,
             face_after: f64::NEG_INFINITY,
+            frozen: false,
             speed: 0.,
             forward: 0.,
             focus: (0., 0., 0.),
         }
     }
 
-    /// 瞬移后按距离设定约 0.3 秒的追赶速度，分开处理加速和接近目标时的减速。
-    fn start_dash(&mut self, excess: f64) {
+    /// 远离目标后设定自然的奔跑速度上限，从当前速度平滑加速与减速，避免跨屏瞬移。
+    fn start_dash(&mut self, excess: f64, initial_speed: f64) {
+        let limit = (excess * 1.45).clamp(480., 1500.);
         self.dash = Some(Dash {
-            speed: 0.,
-            limit: (excess / 0.3).clamp(500., 9000.),
+            speed: initial_speed.clamp(0., limit),
+            limit,
         });
     }
 
@@ -126,6 +130,7 @@ impl Chase {
         self.facing = None;
         self.dash = None;
         self.face_after = f64::NEG_INFINITY;
+        self.frozen = false;
         self.speed = 0.;
         self.forward = 0.;
         self.movement = (0., 0.);
@@ -137,7 +142,7 @@ impl Chase {
         );
         let excess = (self.previous.0 - self.body.0).hypot(self.previous.1 - self.body.1) - REACH;
         if excess > 30. {
-            self.start_dash(excess);
+            self.start_dash(excess, 0.);
         }
     }
 
@@ -153,7 +158,7 @@ impl Chase {
         self.facing = None;
         if (x - prev.x).hypot(y - prev.y) > 150. && now - prev.time > 0.07 {
             let dist = (x / self.scale - self.body.0).hypot(y / (self.scale * SIN) - self.body.1);
-            self.start_dash(dist - REACH);
+            self.start_dash(dist - REACH, self.speed);
             self.history.clear();
         }
         self.history.push_back(self.pointer);
@@ -287,6 +292,7 @@ impl Chase {
         self.forward = 0.;
         self.angular_speed *= (-dt / 0.05).exp();
         self.speed *= (-dt / 0.045).exp();
+        self.frozen = true;
     }
 
     /// 休息时选择面向观察者的角度，同时尽量让头和身体留在屏幕内。
@@ -361,6 +367,12 @@ impl Chase {
             (self.pointer.y.clamp(0., height as f64) + self.drag_offset) / (scale * SIN),
         );
         self.resize(scale);
+        if std::mem::take(&mut self.frozen) {
+            let excess = (target.0 - self.body.0).hypot(target.1 - self.body.1) - REACH;
+            if self.dash.is_none() && excess > 30. {
+                self.start_dash(excess, 0.);
+            }
+        }
         if self.dash.is_some() {
             self.face_after = now + 0.45;
         }
@@ -466,15 +478,19 @@ impl Chase {
         if distance > REACH {
             let excess = distance - REACH;
             let remaining = if let Some(dash) = &mut self.dash {
-                dash.limit = dash.limit.max(excess / 0.35);
-                dash.speed = (dash.speed + dash.limit / 0.07 * dt)
+                dash.limit = dash.limit.max((excess * 1.45).clamp(480., 1500.));
+                let accel = (dash.limit * 3.8).clamp(1800., 4800.);
+                dash.speed = (dash.speed + accel * dt)
                     .min(dash.limit)
-                    .min(excess / 0.055 + 40.);
+                    .min(excess * 6.5 + 90.);
                 let remaining = (excess - dash.speed * dt).max(0.);
                 if remaining < 5. {
                     self.dash = None;
                 }
                 remaining
+            } else if dx.hypot(dz * SIN) * self.scale > 120. {
+                self.start_dash(excess, self.speed);
+                excess
             } else {
                 (excess * (-dt / 0.026).exp()).min(34.)
             };
@@ -576,5 +592,37 @@ mod tests {
         c.advance(1. / 60., 1.1, 1600., 900., 0.78, false);
         assert!((0.1..20.).contains(&(c.x - before.0)));
         assert!(c.yaw > 0.);
+    }
+
+    #[test]
+    fn resume_from_freeze_runs_smoothly_without_teleporting() {
+        let mut c = Chase::new(200., 400., 0.78);
+        let dt = 1. / 60.0_f32;
+        let mut t = 0.0_f64;
+        for i in 1..=50 {
+            t += dt as f64;
+            // 冻结期间以小步长把指针移到 1000px 外，不触发大跳变判断。
+            c.moved(200. + i as f32 * 20., 400., t);
+            c.freeze(dt, t, 0.78);
+        }
+        let mut prev = (c.x, c.y);
+        let mut max_step = 0.0_f32;
+        for _ in 0..180 {
+            t += dt as f64;
+            c.advance(dt, t, 2000., 1000., 0.78, false);
+            let step = (c.x - prev.0).hypot(c.y - prev.1);
+            max_step = max_step.max(step);
+            prev = (c.x, c.y);
+        }
+        assert!(
+            max_step < 30.0,
+            "resuming after freeze teleported in one frame: max_step={max_step:.2}"
+        );
+        assert!(
+            (c.x - 1200.).hypot(c.y - 400.) < 45.,
+            "cat should smoothly reach target: ({:.1}, {:.1})",
+            c.x,
+            c.y
+        );
     }
 }

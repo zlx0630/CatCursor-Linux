@@ -2,7 +2,7 @@
 use crate::chase::Chase;
 use crate::cursor::CursorShape;
 use crate::rig::{Frame, Point, Prop, SIN, smooth};
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
 #[derive(Default)]
 pub struct Interact {
@@ -16,12 +16,37 @@ pub struct Interact {
     drool_pool: f32,
     /// 平滑后的屏幕指针速度，供窗口缩放/移动时身体跟随发力倾斜。
     velocity: (f32, f32),
+    /// 特殊光标形态下的专属原地点击反馈：`Some((形状, 已播秒数, 总时长秒数))`。
+    click_fx: Option<(CursorShape, f32, f32)>,
+    /// 点击小鱼干时轮流伸出左/右前爪偷够。
+    reach_paw: usize,
 }
 
 impl Interact {
     /// @return 当前是否存在需要 60Hz+ 流畅刷新的光标互动动画
     pub fn animating(&self) -> bool {
-        self.weight > 0.02
+        self.weight > 0.02 || self.click_fx.is_some()
+    }
+
+    /// 触发特殊光标形态下的专属原地点击反馈，不改变猫与光标之间的安全距离。
+    /// @param shape 触发点击时所处的光标形态
+    pub fn trigger_click(&mut self, shape: CursorShape) {
+        let duration = match shape {
+            CursorShape::Text => 0.58,
+            CursorShape::Pointer => 0.38,
+            CursorShape::NotAllowed => 0.45,
+            CursorShape::Wait => 0.40,
+            CursorShape::ResizeEW
+            | CursorShape::ResizeNS
+            | CursorShape::ResizeNWSE
+            | CursorShape::ResizeNESW
+            | CursorShape::Move => 0.34,
+            CursorShape::Default | CursorShape::Crosshair => return,
+        };
+        if shape == CursorShape::Text {
+            self.reach_paw = 1 - self.reach_paw;
+        }
+        self.click_fx = Some((shape, 0., duration));
     }
 
     /// @return 是否正在执行光标形态互动，需要抑制待机舔毛、彩蛋和提前趴下入睡
@@ -84,6 +109,12 @@ impl Interact {
         if self.weight > 0.001 {
             self.clock += dt;
         }
+        if let Some((fx_shape, elapsed, duration)) = &mut self.click_fx {
+            *elapsed += dt;
+            if !enabled || *elapsed >= *duration || *fx_shape != self.active {
+                self.click_fx = None;
+            }
+        }
         if enabled
             && shape == CursorShape::Text
             && self.active == CursorShape::Text
@@ -130,7 +161,7 @@ impl Interact {
         let t = self.clock;
         let (gaze_yaw, gaze_pitch) = gaze;
 
-        match self.active {
+        let prop = match self.active {
             CursorShape::Text => {
                 // 盯着修长小鱼干馋到流口水：放大瞳孔、微张嘴轻抿、探鼻嗅香、欢快摇尾。
                 frame.pupil = frame.pupil.max(0.9 * w);
@@ -282,7 +313,108 @@ impl Interact {
                 None
             }
             CursorShape::Default | CursorShape::Crosshair => None,
+        };
+        // 叠加特殊光标专属原地点击反馈（零水平前扑）。
+        if let Some((fx_shape, elapsed, duration)) = self.click_fx
+            && fx_shape == self.active
+        {
+            let p = (elapsed / duration).clamp(0., 1.);
+            let env = smooth(p / 0.14) * (1. - smooth((p - 0.72) / 0.28)) * w;
+            let penv = env * paw_fade;
+            match fx_shape {
+                CursorShape::Text => {
+                    // 方案 A：原地单爪高抬前伸偷够不到，随后委屈缩爪撇耳舔嘴并啪啪甩尾。
+                    let side = self.reach_paw % 2;
+                    let sign = if side == 0 { 1. } else { -1. };
+                    let reach = smooth(p / 0.20) * (1. - smooth((p - 0.42) / 0.16));
+                    let hook = (PI * ((p - 0.18) / 0.24).clamp(0., 1.)).sin();
+                    frame.paws[side].1 += (22.0 + 6.0 * hook) * reach * penv;
+                    frame.paws[side].2 += (28.0 + 6.0 * hook) * reach * penv;
+                    frame.paws[side].0 -= sign * 3.5 * reach * penv;
+                    frame.curl[side] = frame.curl[side].max((0.35 + 0.50 * hook) * reach * penv);
+                    frame.chest.2 += 8.5 * reach * env;
+                    frame.chest.1 += 2.0 * reach * env;
+                    frame.chest_roll += sign * 0.18 * reach * env;
+                    frame.head.2 += 8.5 * reach * env;
+                    frame.angles.1 -= 0.14 * reach * env;
+                    frame.pupil = frame.pupil.max(1.0 * reach * env);
+                    for i in [0, 2] {
+                        frame.ears[i] += 0.28 * reach * env;
+                    }
+
+                    let sulk = smooth((p - 0.46) / 0.12) * (1. - smooth((p - 0.80) / 0.20));
+                    frame.chest.2 -= 2.5 * sulk * env;
+                    frame.angles.2 -= sign * 0.24 * sulk * env;
+                    frame.angles.1 += 0.14 * sulk * env;
+                    for ear in &mut frame.ears {
+                        *ear -= 0.30 * sulk * env;
+                    }
+                    let lick = (PI * ((p - 0.52) / 0.28).clamp(0., 1.)).sin();
+                    frame.face[10] = frame.face[10].max(0.55 * lick * env);
+                    let swish = ((p - 0.46).max(0.) * TAU * 3.8).sin();
+                    frame.tail[2] += 0.25 * swish * sulk * env;
+                    frame.tail[3] += 0.85 * swish * sulk * env;
+                }
+                CursorShape::Pointer => {
+                    // 右键/中键逗弄小瓢虫：明显歪头挑耳 + 右爪虚晃试探。
+                    frame.angles.2 += 0.34 * env;
+                    frame.ears[2] += 0.30 * env;
+                    frame.ears[0] -= 0.12 * env;
+                    let tease = (p * 2. * PI).sin().abs();
+                    frame.paws[1].1 += (9.0 + 4.0 * tease) * penv;
+                    frame.paws[1].2 += 8.0 * penv;
+                    frame.curl[1] = frame.curl[1].max(0.45 * penv);
+                    frame.tail[3] += 0.50 * (p * 3. * PI).sin() * env;
+                }
+                CursorShape::NotAllowed => {
+                    // 惊吓原地小弹 + 猛摇头拒绝 + 后缩，绝不往前扑向黄瓜。
+                    let hop = (PI * (p / 0.55).min(1.)).sin();
+                    frame.root.1 += 9.0 * hop * env;
+                    frame.chest.2 -= 5.5 * env;
+                    frame.head.2 -= 4.5 * env;
+                    frame.chest.1 += 4.0 * env;
+                    frame.pelvis.1 += 3.5 * env;
+                    frame.angles.0 += 0.55 * (p * 3.5 * PI).sin() * env;
+                    for ear in &mut frame.ears {
+                        *ear -= 0.28 * env;
+                    }
+                    frame.tail[3] += 0.70 * (p * 4. * PI).cos() * env;
+                }
+                CursorShape::Wait => {
+                    // 急着催促：左右双爪原地快速交替连拍两下。
+                    let wave = (p * 2. * PI).sin();
+                    let l = wave.max(0.);
+                    let r = (-wave).max(0.);
+                    for (i, lift) in [(0, l), (1, r)] {
+                        frame.paws[i].1 += 15.0 * lift * penv;
+                        frame.paws[i].2 += 17.0 * lift * penv;
+                        frame.curl[i] = frame.curl[i].max(0.55 * lift * penv);
+                    }
+                    frame.chest.2 += 4.0 * penv;
+                    frame.chest_roll += 0.14 * wave * penv;
+                    frame.tail[3] += 0.55 * (p * 4. * PI).sin() * env;
+                }
+                CursorShape::ResizeEW
+                | CursorShape::ResizeNS
+                | CursorShape::ResizeNWSE
+                | CursorShape::ResizeNESW
+                | CursorShape::Move => {
+                    // 双前爪用力扒紧蓄力、压低后臀。
+                    for i in 0..2 {
+                        frame.paws[i].1 += 5.5 * penv;
+                        frame.paws[i].2 += 7.5 * penv;
+                        frame.curl[i] = frame.curl[i].max(0.55 * penv);
+                    }
+                    frame.pelvis.1 -= 3.5 * env;
+                    frame.chest.2 += 4.5 * env;
+                    for ear in &mut frame.ears {
+                        *ear -= 0.14 * env;
+                    }
+                }
+                CursorShape::Default | CursorShape::Crosshair => {}
+            }
         }
+        prop
     }
 }
 
@@ -406,6 +538,108 @@ mod tests {
                 interact.update(CursorShape::Default, &chase, 1. / 60., true);
             }
             assert!(!interact.animating());
+        }
+    }
+
+    #[test]
+    fn special_cursor_click_reactions_animate_and_finish() {
+        let chase = Chase::new(400., 300., 0.78);
+        let base = Clip::Idle.frame(0.);
+        let dt = 1. / 60.;
+
+        for shape in [
+            CursorShape::Text,
+            CursorShape::Pointer,
+            CursorShape::NotAllowed,
+            CursorShape::Wait,
+            CursorShape::ResizeEW,
+        ] {
+            let mut plain = Interact::default();
+            let mut clicked = Interact::default();
+            for _ in 0..40 {
+                plain.update(shape, &chase, dt, true);
+                clicked.update(shape, &chase, dt, true);
+            }
+            clicked.trigger_click(shape);
+            assert!(clicked.click_fx.is_some());
+
+            let mut max_hop = 0.0_f32;
+            let mut max_head_yaw_diff = 0.0_f32;
+            let mut max_mouth_diff = 0.0_f32;
+            let mut max_paw_diff = 0.0_f32;
+            let mut max_paw_z_diff = 0.0_f32;
+            let mut min_ear_diff = 0.0_f32;
+            let mut max_tilt_diff = 0.0_f32;
+            let mut min_chest_z_diff = 0.0_f32;
+            let mut max_chest_z_diff = 0.0_f32;
+
+            for _ in 0..40 {
+                plain.update(shape, &chase, dt, true);
+                clicked.update(shape, &chase, dt, true);
+                let mut f_plain = base;
+                let mut f_click = base;
+                plain.apply(&mut f_plain, &chase, (0., 0.), 1.);
+                clicked.apply(&mut f_click, &chase, (0., 0.), 1.);
+                max_hop = max_hop.max(f_click.root.1 - f_plain.root.1);
+                max_head_yaw_diff =
+                    max_head_yaw_diff.max((f_click.angles.0 - f_plain.angles.0).abs());
+                max_mouth_diff = max_mouth_diff.max(f_click.face[10] - f_plain.face[10]);
+                max_paw_diff = max_paw_diff.max(
+                    (f_click.paws[0].1 - f_plain.paws[0].1)
+                        .max(f_click.paws[1].1 - f_plain.paws[1].1),
+                );
+                max_paw_z_diff = max_paw_z_diff.max(
+                    (f_click.paws[0].2 - f_plain.paws[0].2)
+                        .max(f_click.paws[1].2 - f_plain.paws[1].2),
+                );
+                for i in 0..4 {
+                    min_ear_diff = min_ear_diff.min(f_click.ears[i] - f_plain.ears[i]);
+                }
+                max_tilt_diff = max_tilt_diff.max((f_click.angles.2 - f_plain.angles.2).abs());
+                min_chest_z_diff = min_chest_z_diff.min(f_click.chest.2 - f_plain.chest.2);
+                max_chest_z_diff = max_chest_z_diff.max(f_click.chest.2 - f_plain.chest.2);
+            }
+
+            assert!(
+                clicked.click_fx.is_none(),
+                "{shape:?} click reaction should finish within 40 frames"
+            );
+            match shape {
+                CursorShape::Text => {
+                    assert!(
+                        max_paw_diff > 14.0
+                            && max_paw_z_diff > 18.0
+                            && min_ear_diff < -0.10
+                            && max_mouth_diff > 0.10,
+                        "Text click should sneak-reach, droop ears and lick: paw_y={max_paw_diff:.2} paw_z={max_paw_z_diff:.2} min_ear={min_ear_diff:.2} mouth={max_mouth_diff:.2}"
+                    );
+                }
+                CursorShape::Pointer => {
+                    assert!(
+                        max_tilt_diff > 0.15 && max_paw_diff > 4.0,
+                        "Pointer click should tilt head and tease paw: tilt={max_tilt_diff:.2} paw={max_paw_diff:.2}"
+                    );
+                }
+                CursorShape::NotAllowed => {
+                    assert!(
+                        max_hop > 4.0 && max_head_yaw_diff > 0.2 && min_chest_z_diff < -2.0,
+                        "NotAllowed click should hop, shake head and recoil: hop={max_hop:.2} yaw={max_head_yaw_diff:.2} min_cz={min_chest_z_diff:.2}"
+                    );
+                }
+                CursorShape::Wait => {
+                    assert!(
+                        max_paw_diff > 6.0,
+                        "Wait click should briskly double-pat paws: paw={max_paw_diff:.2}"
+                    );
+                }
+                CursorShape::ResizeEW => {
+                    assert!(
+                        max_paw_diff > 2.5 && max_chest_z_diff > 2.0,
+                        "Resize click should brace paws firmly: paw={max_paw_diff:.2} cz={max_chest_z_diff:.2}"
+                    );
+                }
+                _ => {}
+            }
         }
     }
 }
