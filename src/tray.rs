@@ -21,6 +21,8 @@ const SCALES: [f64; 3] = [0.55, 0.78, 1.16];
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub orange: bool,
+    /// 青耳小黑（罗小黑猫形态风）皮肤开关，与橘猫互斥。
+    pub xiaohei: bool,
     pub scale: f64,
     pub low_power: bool,
     pub hide_cursor: bool,
@@ -75,6 +77,7 @@ impl Settings {
         let enabled = |key| !matches!(get(key), "false" | "0");
         Self {
             orange: get("coat") == "orange",
+            xiaohei: get("coat") == "xiaohei",
             scale: get("scale")
                 .parse()
                 .ok()
@@ -260,12 +263,24 @@ impl ksni::Tray for Tray {
             .into(),
             MenuItem::Separator,
             RadioGroup {
-                selected: usize::from(self.settings.orange),
+                selected: if self.settings.xiaohei {
+                    2
+                } else if self.settings.orange {
+                    1
+                } else {
+                    0
+                },
                 select: Box::new(|t: &mut Self, i| {
                     t.settings.orange = i == 1;
-                    t.apply("coat", if t.settings.orange { "orange" } else { "black" });
+                    t.settings.xiaohei = i == 2;
+                    let value = match i {
+                        1 => "orange",
+                        2 => "xiaohei",
+                        _ => "black",
+                    };
+                    t.apply("coat", value);
                 }),
-                options: vec![radio("黑猫"), radio("橘猫")],
+                options: vec![radio("黑猫"), radio("橘猫"), radio("青耳小黑")],
             }
             .into(),
             MenuItem::Separator,
@@ -420,6 +435,7 @@ mod tests {
             Settings::parse(&updated),
             Settings {
                 orange: true,
+                xiaohei: false,
                 scale: 1.16,
                 low_power: true,
                 hide_cursor: false,
@@ -427,6 +443,8 @@ mod tests {
                 paused: false
             }
         );
+        let xh = Settings::parse(&update_key(&updated, "coat", "xiaohei"));
+        assert!(xh.xiaohei && !xh.orange);
         assert_eq!(update_key("", "coat", "orange"), "[General]\ncoat=orange\n");
         let options = Settings::parse(&update_key(&updated, "hunt", "false")).behaviors;
         assert!(

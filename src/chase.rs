@@ -19,7 +19,22 @@ struct Sample {
 struct Dash {
     speed: f64,
     limit: f64,
+    /// 仅桌面快速甩动保留惯性，追球和结束原地动作仍沿用原来的冲刺
+    flick: Option<Flick>,
 }
+
+/// 黑点的高速位移只决定目标。身体以屏幕逻辑像素积分，避免竖向追逐比横向慢数倍。
+struct Flick {
+    /// 从发觉目标到蹬地起跑的时间，单位秒
+    age: f64,
+    /// 当前屏幕速度，单位逻辑像素每秒，折返时先消掉原方向的惯性
+    velocity: (f64, f64),
+}
+
+/// 从静止发现猎物后，前半段转头，后半段屈腿蓄力，单位秒。
+const COIL: f64 = 0.115;
+/// 蹬地后重心与视线回归正常步态的时刻，单位秒。
+const WINDUP_END: f64 = 0.26;
 
 pub struct Chase {
     /// 本屏逻辑坐标和朝向角，零弧度指向观察者。
@@ -115,7 +130,67 @@ impl Chase {
         self.dash = Some(Dash {
             speed: initial_speed.clamp(0., limit),
             limit,
+            flick: None,
         });
+    }
+
+    /// 在普通跟随消除距离之前识别连续甩动。已在跑时继承速度，避免每个输入点都重新蓄力。
+    /// @param dt 相邻两帧的时间差，单位秒
+    /// @param running 此前是否已持续奔跑，排除刚被这次甩动带起的短暂加速
+    pub fn anticipate_flick(&mut self, dt: f32, running: bool) {
+        // 1. 合并同一帧的输入，避免不同轮询率下单个采样的距离决定是否起跑。
+        if self
+            .dash
+            .as_ref()
+            .is_some_and(|d| d.flick.is_some() || self.frozen)
+            || self.focus.2 > 0.
+        {
+            return;
+        }
+        let dx = self.pointer.x - self.previous.0 * self.scale;
+        let dy = self.pointer.y - self.previous.1 * self.scale * SIN;
+        let stride = dx.hypot(dy);
+        let previous = self.history.iter().rev().nth(1);
+        let sample_dt = previous.map_or(0., |p| (self.pointer.time - p.time).clamp(0., 0.016));
+        if stride < (f64::from(dt).max(sample_dt) * 1300.).max(5.5) {
+            return;
+        }
+        // 过滤高刷新率下孤立的微小跳点，避免轻挪鼠标就屈腿。
+        if stride < 8.
+            && self
+                .history
+                .front()
+                .is_none_or(|a| (self.pointer.x - a.x).hypot(self.pointer.y - a.y) < 8.)
+        {
+            return;
+        }
+        // 2. 静止时先观察，已经奔跑时延续身体的速度，不借用黑点瞬间的速度。
+        let vx = self.movement.0 as f64 * self.scale;
+        let vy = self.movement.1 as f64 * self.scale * SIN;
+        let keep = if running {
+            (700. / vx.hypot(vy).max(1.)).min(1.)
+        } else {
+            0.
+        };
+        self.dash = Some(Dash {
+            speed: vx.hypot(vy / SIN) * keep / self.scale,
+            limit: 0.,
+            flick: Some(Flick {
+                age: if running { WINDUP_END } else { 0. },
+                velocity: (vx * keep, vy * keep),
+            }),
+        });
+    }
+
+    /// @return 起跑经过的秒数与头部还需转向的弧度，进入正常跑步后为空
+    pub fn windup(&self) -> Option<(f32, f32)> {
+        let flick = self.dash.as_ref()?.flick.as_ref()?;
+        (flick.age < WINDUP_END).then(|| {
+            (
+                flick.age as f32,
+                wrap(self.heading - self.yaw as f64) as f32,
+            )
+        })
     }
 
     /// 退出原地动作时保留朝向和最新目标，清除动作之前的转向与指针惯性。
@@ -158,7 +233,9 @@ impl Chase {
         self.facing = None;
         if (x - prev.x).hypot(y - prev.y) > 150. && now - prev.time > 0.07 {
             let dist = (x / self.scale - self.body.0).hypot(y / (self.scale * SIN) - self.body.1);
-            self.start_dash(dist - REACH, self.speed);
+            if self.dash.as_ref().is_none_or(|d| d.flick.is_none()) {
+                self.start_dash(dist - REACH, self.speed);
+            }
             self.history.clear();
         }
         self.history.push_back(self.pointer);
@@ -203,6 +280,28 @@ impl Chase {
         (self.body.0 as f32, self.body.1 as f32)
     }
 
+    /// 跨屏只平移原点，保留追赶速度、朝向和四足支撑相位。
+    /// @param dx 旧屏原点相对新屏的横向逻辑像素
+    /// @param dy 旧屏原点相对新屏的纵向逻辑像素
+    pub fn rebase(&mut self, dx: f32, dy: f32) {
+        // 1. 同步移动指针历史，避免折返时把两屏的宽度算成瞬间加速。
+        self.x += dx;
+        self.y += dy;
+        let (dx, dy) = (f64::from(dx), f64::from(dy));
+        for sample in std::iter::once(&mut self.pointer).chain(&mut self.history) {
+            sample.x += dx;
+            sample.y += dy;
+        }
+        self.focus.0 += dx;
+        self.focus.1 += dy;
+
+        // 2. 地面纵轴需反算透视，身体与足底原点的相对距离保持不变。
+        for point in [&mut self.body, &mut self.previous, &mut self.origin] {
+            point.0 += dx / self.scale;
+            point.1 += dy / (self.scale * SIN);
+        }
+    }
+
     /// 脚步使用固定原点，切换大小不触发额外迈步。
     pub fn foot_origin(&self) -> (f32, f32) {
         (
@@ -245,7 +344,7 @@ impl Chase {
     /// 喵叫前半段若背对观察者，向可见的一侧转头和转身。
     pub fn face_meow(&mut self, width: f32, height: f32) {
         if self.yaw.cos() < 0.45 && self.facing.is_none() && self.dash.is_none() {
-            self.facing = Some((self.resting_angle(width as f64, height as f64), 330.));
+            self.facing = Some((self.front_facing_angle(width as f64, height as f64), 330.));
         }
     }
 
@@ -295,29 +394,45 @@ impl Chase {
         self.frozen = true;
     }
 
-    /// 休息时选择面向观察者的角度，同时尽量让头和身体留在屏幕内。
-    fn resting_angle(&self, width: f64, height: f64) -> f64 {
+    /// 计算给定朝向下猫头和身体超出屏幕边缘的惩罚值，零表示完整留在屏内。
+    fn edge_penalty(&self, angle: f64, width: f64, height: f64) -> f64 {
+        let x = self.pointer.x / self.scale - REACH * angle.sin();
+        let y = self.pointer.y / self.scale - REACH * angle.cos() * SIN;
+        let side = (20. - x).max(x - width / self.scale + 20.).max(0.);
+        0.06 * side
+            + if y > 60. && y < height / self.scale {
+                0.
+            } else {
+                50.
+            }
+    }
+
+    /// 静止时保留当前朝向；仅在猫头或身体快超出屏幕边缘时就近微调回屏内。
+    fn edge_safe_angle(&self, width: f64, height: f64) -> f64 {
         let yaw = self.yaw as f64;
-        let penalty = |angle: f64| {
-            let x = self.pointer.x / self.scale - REACH * angle.sin();
-            let y = self.pointer.y / self.scale - REACH * angle.cos() * SIN;
-            let side = (20. - x).max(x - width / self.scale + 20.).max(0.);
-            0.06 * side
-                + if y > 60. && y < height / self.scale {
-                    0.
-                } else {
-                    50.
-                }
-        };
-        if yaw > -1.35 && yaw < -0.5 && penalty(yaw) == 0. {
+        if self.edge_penalty(yaw, width, height) == 0. {
             return yaw;
         }
         let mut best = (f64::INFINITY, yaw);
         for i in -20..=20 {
             let angle = i as f64 * PI / 20.;
+            let score = wrap(angle - yaw).abs() + self.edge_penalty(angle, width, height);
+            if score < best.0 {
+                best = (score, angle);
+            }
+        }
+        best.1
+    }
+
+    /// 喵叫时选择最近且留在屏内的前侧朝向（cos >= 0.45）。
+    fn front_facing_angle(&self, width: f64, height: f64) -> f64 {
+        let yaw = self.yaw as f64;
+        let mut best = (f64::INFINITY, yaw);
+        for i in -20..=20 {
+            let angle = i as f64 * PI / 20.;
             let score = wrap(angle - yaw).abs()
-                + 3. * wrap(angle - angle.clamp(-1.1, -0.75)).abs()
-                + penalty(angle);
+                + 3. * (0.45 - angle.cos()).max(0.)
+                + self.edge_penalty(angle, width, height);
             if score < best.0 {
                 best = (score, angle);
             }
@@ -377,7 +492,7 @@ impl Chase {
             self.face_after = now + 0.45;
         }
         if resting && self.facing.is_none() && now > self.face_after && self.focus.2 == 0. {
-            let angle = self.resting_angle(width as f64, height as f64);
+            let angle = self.edge_safe_angle(width as f64, height as f64);
             if wrap(angle - self.yaw as f64).abs() > 0.25 {
                 self.facing = Some((angle, 95.));
             }
@@ -461,7 +576,13 @@ impl Chase {
         } else {
             self.turn_sign = if turn.abs() > 0.6 { turn.signum() } else { 0. };
         }
-        let acceleration = 21. * 21. * turn - 42. * self.angular_speed;
+        // 视线先于肩胛转向，留下后脚换支点的时间。
+        let follow = self
+            .dash
+            .as_ref()
+            .and_then(|d| d.flick.as_ref())
+            .map_or(1., |f| smooth(0.014, 0.091, f.age));
+        let acceleration = 21. * 21. * turn * follow - 42. * self.angular_speed;
         self.angular_speed = (self.angular_speed + acceleration * dt).clamp(-17., 17.);
         let yaw = wrap(yaw + self.angular_speed * dt);
         self.yaw = yaw as f32;
@@ -473,6 +594,40 @@ impl Chase {
             let t = (700. * dt / u.hypot(v)).min(1.);
             self.body.0 += u * t;
             self.body.1 += v * t;
+            return;
+        }
+        if let Some(dash) = &mut self.dash
+            && let Some(flick) = &mut dash.flick
+        {
+            // 甩回原处时，没蹬地就不追；已起跑则先刹车，按最新位置改变方向。
+            flick.age += dt;
+            if flick.age < COIL {
+                return;
+            }
+            let (x, y) = (dx * self.scale, dz * self.scale * SIN);
+            let len = x.hypot(y);
+            let gap = len * (1. - REACH / distance.max(REACH));
+            let (vx, vy) = flick.velocity;
+            if gap < 1.8 && vx.hypot(vy) < 95. {
+                self.dash = None;
+                return;
+            }
+            // 用剩余距离算制动速度，进出加速段都受地面推力限制。
+            dash.limit = dash.limit.max((580. + gap * 0.83).min(1460.));
+            let target = dash
+                .limit
+                .min((2. * 4050. * gap).sqrt())
+                .min(17. * gap + 20.);
+            let k = target / len.max(0.01);
+            let (ax, ay) = (x * k - vx, y * k - vy);
+            let force = if ax * vx + ay * vy < 0. { 5700. } else { 4100. };
+            let gain = (force * dt / ax.hypot(ay).max(0.01)).min(1.);
+            let next = (vx + gain * ax, vy + gain * ay);
+            self.body.0 += (vx + next.0) * 0.5 * dt / self.scale;
+            self.body.1 += (vy + next.1) * 0.5 * dt / (self.scale * SIN);
+            // 抬爪时机按地面速度估算，屏幕上的纵向位移需要还原透视。
+            dash.speed = next.0.hypot(next.1 / SIN) / self.scale;
+            flick.velocity = next;
             return;
         }
         if distance > REACH {

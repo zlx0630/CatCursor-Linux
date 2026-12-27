@@ -61,8 +61,10 @@ pub extern "C" fn lock_cat_new(x: f32, y: f32, scale: f32, dpr: u32, orange: boo
         return ptr::null_mut();
     }
     catch_unwind(|| {
+        let mut cat = motion::Cat::new(x, y, scale);
+        cat.set_lock_mode();
         Box::into_raw(Box::new(Scene {
-            cat: motion::Cat::new(x, y, scale),
+            cat,
             dot: cursor::Cursor::new(dpr),
             renderer: paint::Renderer::new(dpr),
             scale,
@@ -173,6 +175,62 @@ pub unsafe extern "C" fn lock_cat_free(scene: *mut Scene) {
 #[cfg(test)]
 mod lock_tests {
     use super::*;
+
+    #[test]
+    fn seated_cat_covers_both_eyes_then_peeks_and_lowers_its_paws_on_motion() {
+        let scene = lock_cat_new(450., 350., 0.78, 1, false);
+        assert!(!scene.is_null());
+        let mut scene = unsafe { Box::from_raw(scene) };
+        let cat = &mut scene.cat;
+        let mut last_height = 0.;
+        for step in 0..=560 {
+            let now = step as f64 / 60.;
+            if step == 540 {
+                cat.moved(451., 350., false, now);
+            }
+            let pose = cat.advance(1. / 60., now, 1500., 900., 0.78, false);
+            // 1. 屏幕上两只前爪到头部中心的高度差能区分落地、捂眼和单侧偷看。
+            let [a, b] = [13, 18].map(|i| pose.joints[i].1 - pose.joints[4].1);
+            match step {
+                84 => assert!(a > 30. && b > 30.),
+                150 | 320 | 539 => assert!(a.abs() < 4. && b.abs() < 4. && pose.face[0] < 0.1),
+                225 => assert!(a > 10. && b.abs() < 4. && pose.face[0] > 0.5),
+                235 => assert!(a > 10. && b.abs() < 4. && pose.face[0] < 0.15),
+                465 => assert!(b > 10. && a.abs() < 4. && pose.face[0] > 0.5),
+                // 2. 黑点仅移动一像素也要退出捂眼，第一帧保留惯性，随后双爪着地。
+                540 => assert!(a.abs() < 10. && b.abs() < 10.),
+                560 => assert!(a > 20. && b > 20.),
+                _ => {}
+            }
+            if (90..=140).contains(&step) {
+                assert!((a - last_height).abs() < 7.);
+            }
+            last_height = a;
+        }
+    }
+
+    #[test]
+    fn covering_after_an_upward_chase_faces_forward_and_clears_the_dot() {
+        let mut cat = motion::Cat::new(700., 640., 0.78);
+        cat.set_lock_mode();
+        // 从向上跑的背影转回正面时，沿用刹停后的可见方向，不能把爪子转到背后。
+        for step in 0..=150 {
+            let time = step as f64 / 30.;
+            if (30..=60).contains(&step) {
+                cat.moved(700., 640. - (step - 30) as f32 * 12., false, time);
+            }
+            let pose = cat.advance(1. / 30., time, 1500., 900., 0.78, false);
+            if step == 150 {
+                let head = pose.joints[4];
+                let (x, y) = cat.position(0.78);
+                assert!((x - 700.).hypot(y - 280.) > 24.);
+                for i in [13, 18] {
+                    let paw = pose.joints[i];
+                    assert!(paw.2 - head.2 > 15. && (paw.1 - head.1).abs() < 4.);
+                }
+            }
+        }
+    }
 
     #[test]
     fn chase_runs_after_the_pointer_stops() {

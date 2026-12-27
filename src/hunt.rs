@@ -57,6 +57,11 @@ impl Hunt {
         self.pounce.as_ref().is_some_and(|p| p.elapsed >= LAND)
     }
 
+    /// @return 本次落地时指针是否已离开，两爪扑空后才计入逗猫次数。
+    pub fn missed(&self) -> bool {
+        self.pounce.as_ref().is_some_and(|p| p.missed)
+    }
+
     /// @return 飞行和落地缓冲时的固定目标坐标，其他阶段允许继续追赶。
     pub fn locked(&self) -> Option<(f32, f32)> {
         let p = self.pounce.as_ref()?;

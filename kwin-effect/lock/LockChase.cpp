@@ -82,7 +82,7 @@ public:
         m_timer.setTimerType(Qt::PreciseTimer);
         connect(&m_timer, &QTimer::timeout, this, &LockChase::advance);
         connect(effects, &EffectsHandler::screenLockingChanged, this, &LockChase::setLocked);
-        qInfo("CatCursor: lock chase ready");
+        qInfo("CatCursor: lock chase ready (cover eyes)");
         if (effects->isScreenLocked()) {
             setLocked(true);
         }

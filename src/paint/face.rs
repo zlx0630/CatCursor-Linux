@@ -49,9 +49,18 @@ impl Renderer {
     /// @param f 骨架表情通道
     /// @param spinner 等待指示器的周期相位
     /// @param pupil 瞳孔相对放大程度，零时使用原始轮廓
-    pub(super) fn face(&mut self, j: &[Point; 43], f: &[f32; 16], spinner: f32, pupil: f32) {
+    /// @param mood 青耳小黑专属简笔表情态
+    pub(super) fn face(
+        &mut self,
+        j: &[Point; 43],
+        f: &[f32; 16],
+        spinner: f32,
+        pupil: f32,
+        mood: XiaoheiMood,
+    ) {
         // 1. 眼皮闭合、眯眼或转晕时，让原动作接管眼睛。
         let s = self.scale;
+        let small = 1. - ((s - 0.50) / 0.25).clamp(0., 1.);
         if self.orange {
             self.markings(j, f[11]);
         }
@@ -66,8 +75,8 @@ impl Renderer {
         for sign in [1., -1.] {
             let at = decal(
                 j,
-                sign * 0.485 + f[3].clamp(-1., 1.) * 0.09,
-                0.12 + f[4].clamp(-1., 1.) * 0.09,
+                sign * if self.xiaohei { 0.49 } else { 0.485 } + f[3].clamp(-1., 1.) * 0.09,
+                if self.xiaohei { 0.08 } else { 0.12 } + f[4].clamp(-1., 1.) * 0.09,
                 s,
             );
             let alpha = smooth(at(0., 0.).1, 0.08, 0.26);
@@ -75,7 +84,9 @@ impl Renderer {
                 continue;
             }
             let lid = happy.max(1. - smooth(open, 0.3, 0.55)) > 0.5 || dizzy > 0.5;
-            let color = if !self.orange {
+            let color = if self.xiaohei {
+                if dizzy > 0.5 { 0x5ae288 } else { 0xe8fff0 }
+            } else if !self.orange {
                 AMBER
             } else if lid {
                 DARK
@@ -112,10 +123,15 @@ impl Renderer {
                     (r * u * sign, r * v)
                 } else {
                     let (v, u) = (TAU * i as f32 / 26.).sin_cos();
-                    let r = 5.6 * (1. - 0.5 * dizzy) - iris * 0.5;
+                    let (rx, ry) = if self.xiaohei {
+                        (8.4, 7.3)
+                    } else {
+                        let r = 5.6 * (1. - 0.5 * dizzy) - iris * 0.5;
+                        (r, r)
+                    };
                     (
-                        u * r * (1. + 0.04 * happy.max(1. - open)),
-                        offset + r * v * if v > 0. { upper - slant * u } else { -lower },
+                        u * rx * (1. + 0.04 * happy.max(1. - open)),
+                        offset + ry * v * if v > 0. { upper - slant * u } else { -lower },
                     )
                 };
                 let (p, facing) = at(a, b);
@@ -126,6 +142,149 @@ impl Renderer {
                 }
             }
             if len < 2 {
+                continue;
+            }
+            if self.xiaohei && !lid {
+                if mood == XiaoheiMood::DotEyes {
+                    // MTJJ 豆豆白眼：纯白小圆点贴合曲面，简洁呆萌。
+                    let gx = f[3].clamp(-1., 1.) * 0.65;
+                    let gy = f[4].clamp(-1., 1.) * 0.45;
+                    let (dc, df) = at(gx, offset + gy);
+                    if df > 0.14 && self.visible(dc) {
+                        let mut dot = PathBuilder::new();
+                        dot.push_circle(dc.0, dc.1, (3.2 * s).max(2.15 + 0.35 * small));
+                        self.fill(dot, 0xfafcfa, alpha);
+                    }
+                    continue;
+                }
+                if mood == XiaoheiMood::Deadpan {
+                    // 经典「— —」死鱼眼：平顶半月白眼 + 黑色平直上眼睑线 + 柔绿外缘微光。
+                    let mut dpts = [Point::default(); 26];
+                    let mut dlen = 0;
+                    for i in 0..26 {
+                        let (v, u) = (TAU * i as f32 / 26.).sin_cos();
+                        let yv = v.min(0.15);
+                        let (p, facing) = at(u * 8.4, offset + 7.0 * yv);
+                        if facing > 0.06 && self.visible(p) {
+                            dpts[dlen] = p;
+                            dlen += 1;
+                        }
+                    }
+                    if dlen >= 3 {
+                        let mut sclera = PathBuilder::new();
+                        sclera.move_to(dpts[0].0, dpts[0].1);
+                        for pt in &dpts[1..dlen] {
+                            sclera.line_to(pt.0, pt.1);
+                        }
+                        sclera.close();
+                        self.fill(sclera, 0xfafcfa, alpha);
+                    }
+                    let gx = f[3].clamp(-1., 1.) * 1.4;
+                    let pr = 3.8 + 0.7 * pupil.clamp(0., 1.);
+                    let mut pup_pts = [Point::default(); 16];
+                    let mut plen = 0;
+                    for i in 0..16 {
+                        let (v, u) = (TAU * i as f32 / 16.).sin_cos();
+                        let py = (offset - 1.4 + v * pr).min(offset + 7.0 * 0.15);
+                        let (p, facing) = at(gx + u * pr, py);
+                        if facing > 0.08 && self.visible(p) {
+                            pup_pts[plen] = p;
+                            plen += 1;
+                        }
+                    }
+                    if plen >= 3 {
+                        let mut pup = PathBuilder::new();
+                        pup.move_to(pup_pts[0].0, pup_pts[0].1);
+                        for pt in &pup_pts[1..plen] {
+                            pup.line_to(pt.0, pt.1);
+                        }
+                        pup.close();
+                        self.fill(pup, 0x070808, alpha);
+                    }
+                    let (rc, rf) = at(gx, offset - 3.6);
+                    if rf > 0.16 && self.visible(rc) {
+                        let mut refl = PathBuilder::new();
+                        refl.push_circle(rc.0, rc.1, (1.35 * s).max(0.75));
+                        self.fill(refl, 0x66d48a, alpha * 0.45);
+                    }
+                    let (h1, h1f) = at(gx - pr * 0.35, offset - 0.6);
+                    if h1f > 0.18 && self.visible(h1) {
+                        let mut spot = PathBuilder::new();
+                        spot.push_circle(h1.0, h1.1, (1.1 * s).max(0.7));
+                        self.fill(spot, 0xffffff, alpha);
+                    }
+                    let mut lid_pts = [Point::default(); 6];
+                    let mut llen = 0;
+                    for i in 0..6 {
+                        let u = -9.2 + 18.4 * (i as f32 / 5.);
+                        let (p, facing) = at(u, offset + 7.0 * 0.16);
+                        if facing > 0.08 && self.visible(p) {
+                            lid_pts[llen] = p;
+                            llen += 1;
+                        }
+                    }
+                    if llen >= 2 {
+                        self.stroke(
+                            &lid_pts[..llen],
+                            0xe8fff0,
+                            (3.4 * s).max(2.3 + 0.5 * small),
+                            false,
+                            alpha * 0.65,
+                        );
+                        self.stroke(
+                            &lid_pts[..llen],
+                            0x070808,
+                            (2.3 * s).max(1.6 + 0.4 * small),
+                            false,
+                            alpha,
+                        );
+                    }
+                    continue;
+                }
+                // 正宗罗小黑大白眼 + 曲面透视大黑瞳 + 微弱薄荷反光 + 单主高光，彻底杜绝绿钮扣眼。
+                let mut sclera = PathBuilder::new();
+                sclera.move_to(pts[0].0, pts[0].1);
+                for pt in &pts[1..len] {
+                    sclera.line_to(pt.0, pt.1);
+                }
+                sclera.close();
+                self.fill(sclera, 0xfafcfa, alpha);
+
+                let gx = f[3].clamp(-1., 1.) * 1.6;
+                let gy = f[4].clamp(-1., 1.) * 1.1;
+                let pr = 4.4 + 0.95 * pupil.clamp(0., 1.);
+                let mut pup_pts = [Point::default(); 18];
+                let mut plen = 0;
+                for i in 0..18 {
+                    let (v, u) = (TAU * i as f32 / 18.).sin_cos();
+                    let (p, facing) = at(gx + u * pr, offset + gy + v * pr);
+                    if facing > 0.08 && self.visible(p) {
+                        pup_pts[plen] = p;
+                        plen += 1;
+                    }
+                }
+                if plen >= 3 {
+                    let mut pup = PathBuilder::new();
+                    pup.move_to(pup_pts[0].0, pup_pts[0].1);
+                    for pt in &pup_pts[1..plen] {
+                        pup.line_to(pt.0, pt.1);
+                    }
+                    pup.close();
+                    self.fill(pup, 0x070808, alpha);
+                }
+                // 瞳孔下方极克制的柔薄荷反光与左上角清晰白高光。
+                let (rc, rf) = at(gx, offset + gy - pr * 0.56);
+                if rf > 0.16 && self.visible(rc) {
+                    let mut refl = PathBuilder::new();
+                    refl.push_circle(rc.0, rc.1, (1.55 * s).max(0.8));
+                    self.fill(refl, 0x66d48a, alpha * 0.45);
+                }
+                let (h1, h1f) = at(gx - pr * 0.38, offset + gy + pr * 0.42);
+                if h1f > 0.18 && self.visible(h1) {
+                    let mut spot = PathBuilder::new();
+                    spot.push_circle(h1.0, h1.1, (1.45 * s).max(0.85));
+                    self.fill(spot, 0xffffff, alpha);
+                }
                 continue;
             }
             let width = (1.5 + iris) * s * if dizzy > 0.5 { 0.92 } else { 1. + 0.12 * happy };
@@ -155,6 +314,62 @@ impl Renderer {
                             0xffffff,
                             alpha * light * 0.75 * smooth(q_facing, 0.25, 0.57),
                         );
+                    }
+                }
+            }
+        }
+        if self.xiaohei && dizzy <= 0.5 {
+            if mood == XiaoheiMood::DotEyes && f[10] <= 0.03 {
+                // 豆豆眼配套迷你「ω」猫嘴。
+                let at = decal(j, 0., -0.25, s);
+                let alpha = smooth(at(0., 0.).1, 0.08, 0.26);
+                if alpha > 0. {
+                    for arc_sign in [-1.0_f32, 1.0_f32] {
+                        let mut pts = [Point::default(); 7];
+                        let mut len = 0;
+                        for i in 0..7 {
+                            let u_norm = i as f32 / 6.;
+                            let x = arc_sign * 4.6 * u_norm;
+                            let y = -2.3 * (std::f32::consts::PI * u_norm).sin();
+                            let (p, facing) = at(x, y);
+                            if facing > 0.08 && self.visible(p) {
+                                pts[len] = p;
+                                len += 1;
+                            }
+                        }
+                        if len >= 2 {
+                            self.stroke(
+                                &pts[..len],
+                                0xe8fff0,
+                                (1.5 * s).max(1.25 + 0.3 * small),
+                                false,
+                                alpha,
+                            );
+                        }
+                    }
+                }
+            }
+            if mood == XiaoheiMood::Blush {
+                // 摸头/蹭手/呼噜时的粉嫩「///」斜杠腮红。
+                for sign in [1., -1.] {
+                    let at = decal(j, sign * 0.62, -0.15, s);
+                    let alpha = smooth(at(0., 0.).1, 0.08, 0.26);
+                    if alpha <= 0. {
+                        continue;
+                    }
+                    for k in -1..=1 {
+                        let ox = k as f32 * 3.4;
+                        let (p0, f0) = at(ox - 1.1, -2.1);
+                        let (p1, f1) = at(ox + 1.1, 2.1);
+                        if f0 > 0.10 && f1 > 0.10 && self.visible(p0) && self.visible(p1) {
+                            self.stroke(
+                                &[p0, p1],
+                                0xff9ab0,
+                                (1.45 * s).max(1.15 + 0.3 * small),
+                                false,
+                                alpha * 0.88,
+                            );
+                        }
                     }
                 }
             }
@@ -210,8 +425,10 @@ impl Renderer {
             if len >= 3 {
                 path.close();
                 let color = match part {
+                    0 if self.xiaohei => 0x1e4a63,
                     0 if self.orange => 0x6b1420,
                     0 => 0xa32a38,
+                    1 if self.xiaohei => 0x63c8ff,
                     1 => 0xf2878c,
                     _ => 0xffffff,
                 };

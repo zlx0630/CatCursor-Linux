@@ -20,7 +20,7 @@ pub struct X11 {
     visual: Visualid,
     colormap: Colormap,
     gc: Gcontext,
-    layers: [Option<Overlay>; 3],
+    layers: [Option<Overlay>; 4],
     pub screens: Vec<Screen>,
     pixels: Vec<u8>,
 }

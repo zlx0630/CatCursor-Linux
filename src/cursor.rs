@@ -61,6 +61,7 @@ impl CursorShape {
 struct RenderKey {
     shape: CursorShape,
     orange: bool,
+    xiaohei: bool,
     pressed: bool,
     click_q: u8,
     stalking: bool,
@@ -78,6 +79,7 @@ pub struct Cursor {
     dpr: u32,
     pixmap: Pixmap,
     kwin_shape: CursorShape,
+    xiaohei: bool,
     pressed: bool,
     click_pulse: f32,
     time: f32,
@@ -103,6 +105,7 @@ impl Cursor {
             dpr: dpr.max(1),
             pixmap: Pixmap::new(SIDE * dpr.max(1), SIDE * dpr.max(1)).unwrap(),
             kwin_shape: CursorShape::Default,
+            xiaohei: false,
             pressed: false,
             click_pulse: 0.,
             time: 0.,
@@ -117,6 +120,20 @@ impl Cursor {
         };
         cursor.update(0., false, false, false);
         cursor
+    }
+
+    /// 切换青耳小黑主题光标（加载态改为绕热点公转的小黑团嘿咻）。
+    /// @param enabled 是否启用青耳小黑主题
+    pub fn set_xiaohei(&mut self, enabled: bool) {
+        if self.xiaohei != enabled {
+            self.xiaohei = enabled;
+            self.dirty = true;
+        }
+    }
+
+    /// @return 当前是否启用青耳小黑主题光标
+    pub fn is_xiaohei(&self) -> bool {
+        self.xiaohei
     }
 
     /// 接收 KWin 插件推送的真实光标形状。
@@ -284,6 +301,7 @@ impl Cursor {
         let key = RenderKey {
             shape,
             orange,
+            xiaohei: self.xiaohei,
             pressed: self.pressed,
             click_q: (self.click_pulse * 40.).round() as u8,
             stalking: stalking && shape == CursorShape::Default,
@@ -335,6 +353,9 @@ impl Cursor {
             CursorShape::ResizeNWSE => draw_resize(&mut self.pixmap, tf, FRAC_PI_4),
             CursorShape::ResizeNESW => draw_resize(&mut self.pixmap, tf, -FRAC_PI_4),
             CursorShape::Move => draw_move(&mut self.pixmap, tf),
+            CursorShape::Wait if self.xiaohei => {
+                draw_wait_heixiu(&mut self.pixmap, tf, self.time);
+            }
             CursorShape::Wait => draw_wait(&mut self.pixmap, tf, orange, self.time),
             CursorShape::NotAllowed => draw_not_allowed(&mut self.pixmap, tf, self.click_pulse),
             CursorShape::Crosshair => draw_crosshair(&mut self.pixmap, tf),
@@ -854,6 +875,54 @@ fn draw_wait(pixmap: &mut Pixmap, tf: Transform, orange: bool, time: f32) {
     }
 }
 
+/// 绘制青耳小黑主题加载光标：两颗大小小黑团“嘿咻”带薄荷白弧光绕热点公转。
+fn draw_wait_heixiu(pixmap: &mut Pixmap, tf: Transform, time: f32) {
+    let orbit_r = 6.2;
+    let theta = time * 4.6;
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    // 中心极淡小环保留点击热点可读性。
+    if let Some(center) = PathBuilder::from_circle(HOTSPOT, HOTSPOT, 2.0) {
+        paint.set_color_rgba8(255, 255, 255, 60);
+        pixmap.stroke_path(&center, &paint, &round_stroke(0.9), tf, None);
+    }
+    // 约 140° 的薄荷白拖尾弧光。
+    let arc_span = 140.0_f32.to_radians();
+    let steps = 16;
+    let mut arc = PathBuilder::new();
+    for i in 0..=steps {
+        let a = theta - arc_span * (1. - i as f32 / steps as f32);
+        let (sa, ca) = a.sin_cos();
+        let px = HOTSPOT + orbit_r * ca;
+        let py = HOTSPOT + orbit_r * sa;
+        if i == 0 {
+            arc.move_to(px, py);
+        } else {
+            arc.line_to(px, py);
+        }
+    }
+    if let Some(path) = arc.finish() {
+        paint.set_color_rgba8(126, 240, 176, 165);
+        pixmap.stroke_path(&path, &paint, &round_stroke(1.8), tf, None);
+    }
+    // 尾随小号副嘿咻与领跑主嘿咻（白边 + 纯黑圆团）。
+    for (angle, r, alpha) in [(theta - 1.05, 2.3_f32, 210_u8), (theta, 3.9_f32, 255_u8)] {
+        let (sa, ca) = angle.sin_cos();
+        let cx = HOTSPOT + orbit_r * ca;
+        let cy = HOTSPOT + orbit_r * sa;
+        if let Some(halo) = PathBuilder::from_circle(cx, cy, r + 1.35) {
+            paint.set_color_rgba8(255, 255, 255, if alpha == 255 { 248 } else { alpha });
+            pixmap.fill_path(&halo, &paint, FillRule::Winding, tf, None);
+        }
+        if let Some(body) = PathBuilder::from_circle(cx, cy, r) {
+            paint.set_color_rgba8(8, 10, 10, alpha);
+            pixmap.fill_path(&body, &paint, FillRule::Winding, tf, None);
+        }
+    }
+}
+
 /// 绘制迷你手绘小黄瓜（猫最怕的东西，斜置呼应禁止斜杠语义；点击轻微左右摇头拒绝）。
 fn draw_not_allowed(pixmap: &mut Pixmap, tf: Transform, click: f32) {
     let shake = (click * TAU * 2.5).sin() * 1.8 * click;
@@ -1112,5 +1181,30 @@ mod tests {
         assert_eq!(cursor.stretch, 0.);
         assert_eq!(cursor.lag_offset, (0., 0.));
         assert_eq!(cursor.pixmap().data(), base.as_slice());
+    }
+
+    #[test]
+    fn xiaohei_wait_cursor_renders_orbiting_heixiu() {
+        let mut cursor = Cursor::new(1);
+        cursor.set_shape(CursorShape::Wait);
+        cursor.update(0.05, false, false, false);
+        let yarn_wait = cursor.pixmap().data().to_vec();
+
+        cursor.set_xiaohei(true);
+        assert!(cursor.update(0.0, false, false, false));
+        let heixiu_a = cursor.pixmap().data().to_vec();
+        assert_ne!(
+            yarn_wait.as_slice(),
+            heixiu_a.as_slice(),
+            "xiaohei Wait cursor should render orbiting Heixiu instead of yarn ball"
+        );
+
+        assert!(cursor.update(0.15, false, false, false));
+        let heixiu_b = cursor.pixmap().data().to_vec();
+        assert_ne!(
+            heixiu_a.as_slice(),
+            heixiu_b.as_slice(),
+            "xiaohei Wait cursor should animate smoothly over time"
+        );
     }
 }

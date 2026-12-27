@@ -72,24 +72,36 @@ async fn load_effect(bus: &Connection) -> zbus::Result<bool> {
     effects.call("loadEffect", &(EFFECT,)).await
 }
 
-/// 替换崩溃实例可能遗留的同名脚本，确认 KWin 已实际启动本次脚本。
+/// 替换崩溃实例遗留的脚本，只将回调绑定到本次连接。
+/// @param bus 当前用户会话总线
+/// @param scripting KWin 脚本代理
+/// @param path 脚本的运行时文件路径
+/// @param name 当前进程的总线名称
+/// @param id 脚本名称，用于区分指针回退和最小化监听
+/// @param source 内置脚本内容
+/// @return 脚本已启动时成功，文件或总线错误交由各自监听器处理
 async fn start_script(
     bus: &Connection,
     scripting: &Proxy<'_>,
     path: &Path,
     name: &str,
+    id: &str,
+    source: &str,
 ) -> Result<()> {
-    let source = include_str!("../../kwin/position.js").replace("__BUS__", &format!("\"{name}\""));
+    // 1. 更新运行时脚本，移除上一次连接的同名监听器。
+    let source = source.replace("__BUS__", &format!("\"{name}\""));
     fs::write(path, source)?;
-    scripting.call_method("unloadScript", &(SCRIPT,)).await?;
-    let id: i32 = scripting
-        .call("loadScript", &(path.to_string_lossy().as_ref(), SCRIPT))
+    scripting.call_method("unloadScript", &(id,)).await?;
+
+    // 2. 使用 KWin 返回的脚本编号启动本次监听。
+    let handle: i32 = scripting
+        .call("loadScript", &(path.to_string_lossy().as_ref(), id))
         .await?;
-    ensure!(id >= 0, "KWin 拒绝加载指针脚本");
+    ensure!(handle >= 0, "KWin 拒绝加载脚本 {id}");
     let script = Proxy::new(
         bus,
         KWIN,
-        format!("/Scripting/Script{id}"),
+        format!("/Scripting/Script{handle}"),
         "org.kde.kwin.Script",
     )
     .await?;
@@ -188,6 +200,33 @@ async fn watch_screen_lock(bus: &Connection, sender: &Sender) -> Result<bool> {
     Ok(true)
 }
 
+/// 仅订阅 Klipper 剪贴板更新通知信号（不读取剪贴板内容），服务不可用时静默重试而不拖垮主监听。
+async fn watch_clipboard(bus: &Connection, sender: &Sender) -> Result<bool> {
+    loop {
+        let subscribed = async {
+            let klipper = Proxy::new(
+                bus,
+                "org.kde.klipper",
+                "/klipper",
+                "org.kde.klipper.klipper",
+            )
+            .await?;
+            let mut updates = klipper.receive_signal("clipboardHistoryUpdated").await?;
+            while updates.next().await.is_some() {
+                if !sender.send(Event::Clipboard) {
+                    return Ok(true);
+                }
+            }
+            Ok::<bool, zbus::Error>(false)
+        }
+        .await;
+        if matches!(subscribed, Ok(true)) {
+            return Ok(true);
+        }
+        Timer::after(Duration::from_secs(5)).await;
+    }
+}
+
 /// 先订阅再加载，避免错过插件首帧。只有持续收到坐标时才允许隐藏系统光标。
 async fn listen_once(
     stop: &Async<UnixStream>,
@@ -249,7 +288,16 @@ async fn listen_once(
         let mut script_backoff = SCRIPT_RETRY_INITIAL;
         loop {
             if !streaming && !scripted && script_retry.is_none_or(|at| Instant::now() >= at) {
-                match start_script(&bus, &scripting, &path, &name).await {
+                match start_script(
+                    &bus,
+                    &scripting,
+                    &path,
+                    &name,
+                    SCRIPT,
+                    include_str!("../../kwin/position.js"),
+                )
+                .await
+                {
                     Ok(()) => {
                         scripted = true;
                         script_retry = None;
@@ -353,10 +401,14 @@ async fn listen_once(
             stop.readable().await?;
             Ok(true)
         },
-        // 锁屏通知优先处理，刷新指针或等待脚本回退时也能及时归还箭头。
-        future::or(watch_screen_lock(&bus, sender), monitor),
+        // 锁屏通知优先处理，同时并行订阅剪贴板变更通知事件（不读取内容）。
+        future::or(
+            watch_screen_lock(&bus, sender),
+            future::or(watch_clipboard(&bus, sender), monitor),
+        ),
     )
     .await;
+    // 5. 退出时加超时保护，防止注销/退出阶段卡住 Input::drop。
     if scripted {
         let _ = future::or(
             async {

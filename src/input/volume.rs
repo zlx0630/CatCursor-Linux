@@ -63,9 +63,12 @@ struct Output {
     id: String,
     volume: String,
     mute: String,
+    /// 默认输出正在播放音频且未静音时为真。
+    #[cfg_attr(not(test), allow(dead_code))]
+    playing: bool,
 }
 
-/// 设备重连、默认输出切换或耳机插拔时重建基线，忽略播放状态与描述信息。
+/// 设备重连、默认输出切换或耳机插拔时重建基线，记录播放状态供听歌踩点互动使用。
 fn output(default: &str, sinks: &str) -> Option<Output> {
     for block in sinks.split("Sink #").skip(1) {
         let field = |key| {
@@ -77,10 +80,13 @@ fn output(default: &str, sinks: &str) -> Option<Output> {
         if field("Name:") == Some(default) {
             let index = block.lines().next()?;
             let port = field("Active Port:").unwrap_or_default();
+            let mute = field("Mute:")?.to_owned();
+            let playing = field("State:") == Some("RUNNING") && mute == "no";
             return Some(Output {
                 id: format!("{index} {default} {port}"),
                 volume: field("Volume:")?.to_owned(),
-                mute: field("Mute:")?.to_owned(),
+                mute,
+                playing,
             });
         }
     }
@@ -88,9 +94,26 @@ fn output(default: &str, sinks: &str) -> Option<Output> {
 }
 
 /// 只比较连续两次采样都可用且身份一致的输出。
+#[cfg_attr(not(test), allow(dead_code))]
 fn changed(previous: &Option<Output>, current: &Option<Output>) -> bool {
     matches!((previous, current), (Some(old), Some(new))
         if old.id == new.id && (old.volume != new.volume || old.mute != new.mute))
+}
+
+/// 静音状态切换时返回新静音布尔值，供飞机耳/竖耳使用。
+fn mute_changed(previous: &Option<Output>, current: &Option<Output>) -> Option<bool> {
+    match (previous, current) {
+        (Some(old), Some(new)) if old.id == new.id && old.mute != new.mute => {
+            Some(new.mute == "yes")
+        }
+        _ => None,
+    }
+}
+
+/// 仅音量数值发生变化（排除静音切换，避免静音时弹出喵叫气泡）。
+fn volume_changed(previous: &Option<Output>, current: &Option<Output>) -> bool {
+    matches!((previous, current), (Some(old), Some(new))
+        if old.id == new.id && old.volume != new.volume)
 }
 
 async fn snapshot() -> io::Result<Option<Output>> {
@@ -99,9 +122,36 @@ async fn snapshot() -> io::Result<Option<Output>> {
     Ok(output(name.trim(), &list))
 }
 
+/// 判断 `pactl list sink-inputs` 中是否存在未暂停且未静音的活跃音频流。
+fn has_active_stream(inputs: &str) -> bool {
+    inputs.split("Sink Input #").skip(1).any(|block| {
+        let field = |key| {
+            block
+                .lines()
+                .find_map(|s| s.trim().strip_prefix(key))
+                .map(str::trim)
+        };
+        field("Corked:") == Some("no") && field("Mute:") == Some("no")
+    })
+}
+
+async fn query_playing(sink_unmuted: bool) -> bool {
+    if !sink_unmuted {
+        return false;
+    }
+    query(&["list", "sink-inputs"])
+        .await
+        .is_ok_and(|text| has_active_stream(&text))
+}
+
 /// 订阅中包含播放器、麦克风和 pactl 查询自身产生的客户端事件，均须过滤。
 fn relevant(line: &str) -> bool {
     line.contains(" on sink #") || line.contains(" on server #")
+}
+
+/// 活跃播放流（sink-input）事件仅刷新听歌状态，不误触音量喵叫。
+fn is_sink_input_event(line: &str) -> bool {
+    line.contains(" on sink-input #")
 }
 
 async fn subscribe(sender: &Sender) -> io::Result<()> {
@@ -109,14 +159,19 @@ async fn subscribe(sender: &Sender) -> io::Result<()> {
     let (_process, stdout) = spawn(&["subscribe"])?;
     let mut lines = BufReader::new(stdout).lines();
     let mut previous = snapshot().await?;
+    sender.send(Event::Mute(previous.as_ref().is_some_and(|o| o.mute == "yes")));
+    let mut last_playing = query_playing(previous.as_ref().is_some_and(|o| o.mute == "no")).await;
+    sender.send(Event::Audio(last_playing));
     while let Some(line) = lines.next().await {
-        if !relevant(&line?) {
+        let line = line?;
+        let mut saw_sink = relevant(&line);
+        if !saw_sink && !is_sink_input_event(&line) {
             continue;
         }
 
         // 2. 一个固定时间窗内只查询一次，不因长按音量键而无限推迟动画。
         let mut window = Timer::after(Duration::from_millis(80));
-        while let Some(line) = future::or(
+        while let Some(next_line) = future::or(
             async {
                 (&mut window).await;
                 None
@@ -125,13 +180,25 @@ async fn subscribe(sender: &Sender) -> io::Result<()> {
         )
         .await
         {
-            line?;
+            if relevant(&next_line?) {
+                saw_sink = true;
+            }
         }
-        let current = snapshot().await?;
-        if changed(&previous, &current) {
-            sender.send(Event::Volume);
+        if saw_sink {
+            let current = snapshot().await?;
+            if let Some(muted) = mute_changed(&previous, &current) {
+                sender.send(Event::Mute(muted));
+            }
+            if volume_changed(&previous, &current) {
+                sender.send(Event::Volume);
+            }
+            previous = current;
         }
-        previous = current;
+        let cur_playing = query_playing(previous.as_ref().is_some_and(|o| o.mute == "no")).await;
+        if cur_playing != last_playing {
+            last_playing = cur_playing;
+            sender.send(Event::Audio(cur_playing));
+        }
     }
     Err(io::ErrorKind::UnexpectedEof.into())
 }
@@ -188,7 +255,41 @@ Sink #2
         ));
         assert!(changed(&initial, &change("60%", "30%")));
         assert!(changed(&initial, &change("Mute: no", "Mute: yes")));
+        assert!(volume_changed(&initial, &change("60%", "30%")));
+        assert!(!volume_changed(&initial, &change("Mute: no", "Mute: yes")));
+        assert_eq!(mute_changed(&initial, &change("60%", "30%")), None);
+        assert_eq!(mute_changed(&initial, &change("Mute: no", "Mute: yes")), Some(true));
+        assert_eq!(
+            mute_changed(&change("Mute: no", "Mute: yes"), &initial),
+            Some(false)
+        );
         assert!(!relevant("Event 'change' on sink-input #42"));
         assert!(relevant("Event 'change' on sink #42"));
+        assert!(!initial.as_ref().unwrap().playing);
+        assert!(change("IDLE", "RUNNING").as_ref().unwrap().playing);
+        assert!(
+            !output(
+                "audio",
+                &list
+                    .replace("IDLE", "RUNNING")
+                    .replace("Mute: no", "Mute: yes")
+            )
+            .as_ref()
+            .unwrap()
+            .playing
+        );
+    }
+
+    #[test]
+    fn active_stream_requires_uncorked_and_unmuted_sink_input() {
+        let paused = "Sink Input #1\n\tCorked: yes\n\tMute: no\n";
+        let muted = "Sink Input #2\n\tCorked: no\n\tMute: yes\n";
+        let active = "Sink Input #3\n\tCorked: no\n\tMute: no\n";
+        assert!(!has_active_stream(""));
+        assert!(!has_active_stream(paused));
+        assert!(!has_active_stream(muted));
+        assert!(has_active_stream(&format!("{paused}{muted}{active}")));
+        assert!(is_sink_input_event("Event 'change' on sink-input #42"));
+        assert!(!is_sink_input_event("Event 'change' on sink #42"));
     }
 }

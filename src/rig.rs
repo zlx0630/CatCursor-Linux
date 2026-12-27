@@ -61,6 +61,25 @@ impl Point {
     }
 }
 
+/// 湿脚印或泥土脚印类型，分别对应流口水后与刨土后跑开留下的小梅花印。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PawPrintKind {
+    Wet,
+    Dirt,
+}
+
+/// 相对于当前猫图层的单个地面脚印数据（逻辑像素坐标偏移）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PawPrint {
+    pub dx: f32,
+    pub dy: f32,
+    pub yaw: f32,
+    pub alpha: f32,
+    /// 落印瞬间爪子的湿润/沾土饱和度（0.28..=1.0），越往后越干越小。
+    pub strength: f32,
+    pub kind: PawPrintKind,
+}
+
 /// 与猫同屏绘制的轻量漫画道具，不参与骨骼求解和点击拦截。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Prop {
@@ -69,6 +88,13 @@ pub enum Prop {
         x: f32,
         y: f32,
         wing: f32,
+        alpha: f32,
+    },
+    /// 深夜待机时在猫身前缓慢飘浮的微光萤火虫，坐标为骨架单位。
+    Firefly {
+        x: f32,
+        y: f32,
+        glow: f32,
         alpha: f32,
     },
     /// 打喷嚏时从鼻尖喷出的气流线条，进度范围 0 到 1。
@@ -86,6 +112,19 @@ pub enum Prop {
     Spook { phase: f32, alpha: f32 },
 }
 
+/// 青耳小黑专属 MTJJ 简笔表情态。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum XiaoheiMood {
+    #[default]
+    Normal,
+    /// 嫌弃/静音飞机耳时的经典「— —」死鱼眼。
+    Deadpan,
+    /// 歪头疑惑或久坐提醒时的豆豆白眼 + 「ω」猫嘴。
+    DotEyes,
+    /// 摸头、蹭手撒娇或呼噜时的腮红「///」。
+    Blush,
+}
+
 #[derive(Clone, Copy)]
 pub struct Pose {
     pub joints: [Point; 43],
@@ -98,6 +137,38 @@ pub struct Pose {
     pub pads: bool,
     /// 当前叠加的漫画道具（蝴蝶、喷嚏气流或怒气符号）。
     pub prop: Option<Prop>,
+    /// 滚轮刨坑时在猫前方的土坑与飞溅土块星子：Some((phase, alpha, intensity))。
+    pub scroll_dig: Option<(f32, f32, f32)>,
+    /// 滚轮刨坑在猫身后慢慢堆起的小土堆：Some((mound_volume, alpha))。
+    pub dig_mound: Option<(f32, f32)>,
+    /// 滚轮刨坑飞溅到猫毛上的土星子与闪光：Some((coat_amount, twinkle_phase))。
+    pub dig_coat: Option<(f32, f32)>,
+    /// 深夜睡眠时在 Zzz 旁绘制迷你弯月标记。
+    pub night_moon: bool,
+    /// 波浪抖毛期间在头侧闪现的抖动线：Some((进度, 透明度))。
+    pub shake_lines: Option<(f32, f32)>,
+    /// 切换特殊形态歪头观望时浮在头顶的小问号：Some((透明度, 偏头方向 -1/1))。
+    pub question: Option<(f32, f32)>,
+    /// 本帧求解使用的水平显示朝向（弧度），供地面特效对齐前后方向。
+    pub yaw: f32,
+    /// 全速奔跑或急停斜刹时的脚边轻尘：Some((phase, intensity))。
+    pub run_dust: Option<(f32, f32)>,
+    /// 踩完口水或刨完土跑开后留下的渐淡地面小梅花脚印。
+    pub paw_prints: [Option<PawPrint>; 12],
+    /// 复制事件后嘴边叼着或甩头抛出的迷你白纸条：Some((flutter_phase, progress, tossed))。
+    pub carry_note: Option<(f32, f32, bool)>,
+    /// 久坐温柔提醒时浮在头顶的小茶杯气泡：Some((alpha, steam_phase))。
+    pub break_tea: Option<(f32, f32)>,
+    /// 深睡鼻尖呼吸小鼻涕泡或猛醒破裂水珠：Some((size_norm, pop_progress))。
+    pub sleep_bubble: Option<(f32, f32)>,
+    /// 青耳小黑专属尾巴分身“嘿咻”：最多 2 颗无五官圆团（dx, dy, squash, alpha）。
+    pub heixiu: [Option<(f32, f32, f32, f32)>; 2],
+    /// 青耳小黑弹吓或飞扑腾空时的迷你黑小翅膀：Some((flap_phase, alpha))。
+    pub xiaohei_wings: Option<(f32, f32)>,
+    /// 青耳小黑专属简笔表情态。
+    pub xiaohei_mood: XiaoheiMood,
+    /// 青耳小黑空间能力环：Some((progress 0..=1, intensity))。
+    pub space_ring: Option<(f32, f32)>,
     /// 躯干、耳朵、阴影和特效的绘制参数。
     pub shape: [f32; 12],
 }
@@ -138,6 +209,8 @@ pub struct Frame {
     /// 运行时叠加的瞳孔相对大小，不属于骨架的 69 个通道。
     /// 零表示未叠加眼部细节。
     pub pupil: f32,
+    /// 运行时尾巴长度倍率（零表示 1.0，青耳小黑设为 1.38），不属于 69 个通道。
+    pub tail_scale: f32,
     pub shadow: [f32; 2],
     pub spinner: f32,
     pub loud: f32,
@@ -168,6 +241,7 @@ impl Frame {
             tail: a[42..49].try_into().unwrap(),
             face: a[49..65].try_into().unwrap(),
             pupil: 0.,
+            tail_scale: 0.,
             shadow: [a[65], a[66]],
             spinner: a[67],
             loud: a[68],

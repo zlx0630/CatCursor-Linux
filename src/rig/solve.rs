@@ -1,5 +1,5 @@
 //! CatRig.solve 的三维求解。所有动作和落爪修正完成后再生成膝盖、脚尖、耳朵与尾巴。
-use super::{Frame, Point, Pose, smooth};
+use super::{Frame, Point, Pose, XiaoheiMood, smooth};
 
 const UP: Point = Point(0., 1., 0.);
 const DOWN: Point = Point(0., -1., 0.);
@@ -178,6 +178,22 @@ impl Frame {
             pupil: self.pupil,
             pads: false,
             prop: None,
+            scroll_dig: None,
+            dig_mound: None,
+            dig_coat: None,
+            night_moon: false,
+            shake_lines: None,
+            question: None,
+            yaw: self.yaw,
+            run_dust: None,
+            paw_prints: [None; 12],
+            carry_note: None,
+            break_tea: None,
+            sleep_bubble: None,
+            heixiu: [None; 2],
+            xiaohei_wings: None,
+            xiaohei_mood: XiaoheiMood::Normal,
+            space_ring: None,
             shape: [
                 up,
                 length,
@@ -218,7 +234,12 @@ impl Frame {
         };
         let mut bend = 0.;
         let (sn, cs) = (up / 12.).sin_cos();
-        let len = 52. / 12.;
+        let seg_scale = if self.tail_scale > 0. {
+            self.tail_scale
+        } else {
+            1.0
+        };
+        let len = 52. * seg_scale / 12.;
         out[0] = base.along(UP, (self.root.1 + 4.5 - base.1).max(0.) * ground);
         for i in 1..=12 {
             let t = i as f32 / 12.;

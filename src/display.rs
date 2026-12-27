@@ -20,8 +20,23 @@ pub struct Screen {
 }
 
 impl Screen {
+    /// 只有共用一段边界的两块输出才能让猫连续走过去。
+    /// @param other 指针将进入的另一块屏幕
+    /// @return 是否水平或垂直相邻，排除镜像、对角和未完成枚举的输出
+    pub fn adjacent(self, other: Self) -> bool {
+        let left = self.x.max(other.x);
+        let top = self.y.max(other.y);
+        let right = (self.x + self.width as i32).min(other.x + other.width as i32);
+        let bottom = (self.y + self.height as i32).min(other.y + other.height as i32);
+        self.width > 0
+            && self.height > 0
+            && other.width > 0
+            && other.height > 0
+            && ((left == right && top < bottom) || (top == bottom && left < right))
+    }
+
     /// 用半开区间归属屏幕边界，避免相邻两屏同时命中。
-    fn contains(self, x: f64, y: f64) -> bool {
+    pub(crate) fn contains(self, x: f64, y: f64) -> bool {
         (0.0..self.width as f64).contains(&(x - self.x as f64))
             && (0.0..self.height as f64).contains(&(y - self.y as f64))
     }
@@ -32,6 +47,9 @@ pub enum Layer {
     Cat,
     Laser,
     Yarn,
+    /// Wayland 上复用另一块输出的猫图层。
+    /// 与主图层共用同一帧，各自只显示屏幕内的像素。
+    Neighbor,
 }
 
 pub enum Display {
@@ -124,7 +142,14 @@ impl Display {
 
 /// tiny-skia 已预乘透明度，只需转换成 ARGB8888 的原生字节序。
 fn copy_argb(image: &Pixmap, dst: &mut [u8]) {
-    for (rgba, pixel) in image.data().chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+    copy_pixels(image.data(), dst);
+}
+
+/// 将连续的预乘 RGBA 像素换为本机 ARGB8888 字节序。
+/// @param src 一行可见像素或整张画布
+/// @param dst 当前未提交的共享内存区域或 X11 像素缓冲
+fn copy_pixels(src: &[u8], dst: &mut [u8]) {
+    for (rgba, pixel) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
         pixel.copy_from_slice(
             &u32::from_be_bytes([rgba[3], rgba[0], rgba[1], rgba[2]]).to_ne_bytes(),
         );

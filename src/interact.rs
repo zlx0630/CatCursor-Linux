@@ -28,6 +28,25 @@ impl Interact {
         self.weight > 0.02 || self.click_fx.is_some()
     }
 
+    /// @return 输入框悬停期间是否已积出可见口水潭，供离开时触发舔嘴回味
+    pub fn has_drooled(&self) -> bool {
+        self.drool_pool > 0.03
+    }
+
+    /// @return 当前地上口水潭累计量，用于决定跑开后是否留下湿梅花脚印
+    pub fn drool_pool(&self) -> f32 {
+        self.drool_pool
+    }
+
+    /// 看到小黄瓜停留超过 1.5 秒后的后退半步权重（0..=1）。
+    pub fn cucumber_retreat(&self) -> f32 {
+        if self.active == CursorShape::NotAllowed && self.weight > 0.5 && self.clock > 1.5 {
+            smooth((self.clock - 1.5) / 0.45) * smooth(self.weight)
+        } else {
+            0.
+        }
+    }
+
     /// 触发特殊光标形态下的专属原地点击反馈，不改变猫与光标之间的安全距离。
     /// @param shape 触发点击时所处的光标形态
     pub fn trigger_click(&mut self, shape: CursorShape) {
@@ -285,6 +304,13 @@ impl Interact {
                 frame.tail[0] -= 0.55 * w;
                 frame.tail[1] += 0.22 * (t * 19.).sin() * w;
                 frame.tail[3] += 0.36 * (t * 21.).cos() * w;
+                let r = self.cucumber_retreat();
+                if r > 0.01 {
+                    let side = if gaze_yaw >= 0. { -1. } else { 1. };
+                    frame.angles.0 += 0.34 * r * side;
+                    frame.angles.2 += 0.16 * r * side;
+                    frame.chest.2 -= 3.5 * r;
+                }
                 Some(Prop::Spook { phase: t, alpha: w })
             }
             CursorShape::ResizeEW
@@ -292,24 +318,29 @@ impl Interact {
             | CursorShape::ResizeNWSE
             | CursorShape::ResizeNESW
             | CursorShape::Move => {
-                // 双爪扒住窗口边界，配合拖动速度实时前顶后扯发力。
+                // 双爪扒住窗口边界，配合拖动速度明显侧倾与前后发力。
                 let shift = (t * 4.5).sin();
-                let lean_x = (self.velocity.0 / 600.).clamp(-1., 1.);
-                let lean_z = (self.velocity.1 / 600.).clamp(-1., 1.);
+                let lean_x = (self.velocity.0 / 340.).clamp(-1., 1.);
+                let lean_z = (self.velocity.1 / 340.).clamp(-1., 1.);
+                let pull = lean_x.hypot(lean_z).min(1.);
                 for (i, sign) in [(0, 1.), (1, -1.)] {
                     frame.paws[i].1 += (11.5 + 1.5 * shift * sign) * pw;
-                    frame.paws[i].2 += (14.0 + 2.0 * shift * sign + lean_z * 2.5) * pw;
-                    frame.paws[i].0 += lean_x * 2.0 * pw;
-                    frame.curl[i] = frame.curl[i].max(0.38 * pw);
+                    frame.paws[i].2 += (14.0 + 2.0 * shift * sign + lean_z * 4.2) * pw;
+                    frame.paws[i].0 += lean_x * 3.8 * pw;
+                    frame.curl[i] = frame.curl[i].max((0.38 + 0.18 * pull) * pw);
                 }
-                frame.pelvis.1 -= 2.0 * w;
-                frame.chest.2 += (4.0 + 1.2 * shift + lean_z * 2.0) * w;
-                frame.chest_roll += lean_x * 0.1 * w;
+                frame.pelvis.1 -= 2.2 * w;
+                frame.pelvis.2 -= lean_z * 2.4 * w;
+                frame.chest.0 += lean_x * 3.6 * w;
+                frame.chest.2 += (4.0 + 1.2 * shift + lean_z * 4.2) * w;
+                frame.chest_roll += lean_x * 0.24 * w;
+                frame.angles.2 += lean_x * 0.20 * w;
+                frame.angles.1 += lean_z * 0.14 * w;
                 for (i, base) in [0.15, 0.1, 0.15, 0.1].into_iter().enumerate() {
                     frame.ears[i] += base * w;
                 }
                 frame.tail[2] += 0.16 * (t * 4.0).sin() * w;
-                frame.tail[3] += 0.25 * (t * 4.0).cos() * w;
+                frame.tail[3] += (0.25 * (t * 4.0).cos() - lean_x * 0.55) * w;
                 None
             }
             CursorShape::Default | CursorShape::Crosshair => None,

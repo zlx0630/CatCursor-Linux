@@ -19,6 +19,7 @@ enum Kind {
     Knead,
     EarScratch,
     Sneeze,
+    TailChase,
     Dream,
 }
 
@@ -30,6 +31,7 @@ impl Kind {
             Self::Knead => 3.4,
             Self::EarScratch => 2.7,
             Self::Sneeze => 1.45,
+            Self::TailChase => 3.2,
             Self::Dream => DREAM_DURATION,
         }
     }
@@ -129,12 +131,13 @@ impl Easter {
             return true;
         }
         if self.warmup == 0. && self.cooldown == 0. && idle > 2.0 {
-            let kind = match RandomState::new().hash_one(0u8) % 5 {
+            let kind = match RandomState::new().hash_one(0u8) % 6 {
                 0 => Kind::Butterfly,
                 1 => Kind::Yawn,
                 2 => Kind::Knead,
                 3 => Kind::EarScratch,
-                _ => Kind::Sneeze,
+                4 => Kind::Sneeze,
+                _ => Kind::TailChase,
             };
             self.current = Some((kind, 0.));
             return true;
@@ -144,11 +147,43 @@ impl Easter {
 
     /// 将当前彩蛋的姿态偏移叠加到局部骨架，并返回需要绘制的漫画道具。
     /// @param frame 本帧局部姿态
-    /// @param yaw 猫咪当前面朝方向（弧度），确保蝴蝶始终出现在视线前方
-    /// @return 伴随绘制的蝴蝶或喷嚏气流道具
-    pub fn apply(&self, frame: &mut Frame, yaw: f32) -> Option<Prop> {
+    /// @param yaw 猫咪当前面朝方向（弧度），确保蝴蝶/萤火虫始终出现在视线前方
+    /// @param night 为真时将追蝴蝶替换为深夜微光萤火虫
+    /// @return 伴随绘制的蝴蝶、萤火虫或喷嚏气流道具
+    pub fn apply(&self, frame: &mut Frame, yaw: f32, night: bool) -> Option<Prop> {
         let (kind, t) = self.current?;
         match kind {
+            Kind::Butterfly if night => {
+                // 深夜慢飘微光萤火虫，高对比暖黄/薄荷光晕更易辨认。
+                let dur = kind.duration();
+                let alpha = smooth(t / 0.45) * (1. - smooth((t - dur + 0.5) / 0.5));
+                let phase = t * TAU * 0.36;
+                let sway = phase.sin();
+                let (sin, cos) = yaw.sin_cos();
+                let fwd = 38.;
+                let lat = 28. * sway;
+                let bx = sin * fwd + cos * lat;
+                let by = -64.
+                    + 10. * (phase * 1.5).sin()
+                    + (cos * fwd - sin * lat) * crate::rig::SIN * 0.45;
+                let w = smooth(t / 0.3) * (1. - smooth((t - dur + 0.4) / 0.4));
+                frame.angles.0 += 0.42 * sway * w;
+                frame.angles.1 -= 0.30 * w;
+                frame.face[3] = (frame.face[3] + 0.65 * sway * w).clamp(-1., 1.);
+                frame.face[4] = (frame.face[4] + 0.58 * w).clamp(-1., 1.);
+                frame.head.1 += 2.2 * w;
+                let reach = (PI * ((t - 1.35) / 0.52).clamp(0., 1.)).sin();
+                if reach > 0.01 {
+                    frame.paws[0] = frame.paws[0].mix(Point(10., 31., 34.), reach);
+                    frame.curl[0] = frame.curl[0].max(0.42 * reach);
+                }
+                Some(Prop::Firefly {
+                    x: bx,
+                    y: by,
+                    glow: t * 5.2,
+                    alpha,
+                })
+            }
             Kind::Butterfly => {
                 // 蝴蝶在面朝方向前方做八字飞行，猫抬头追踪并在 1.1s、2.1s 各扑拍一次。
                 let dur = kind.duration();
@@ -287,6 +322,29 @@ impl Easter {
                     .contains(&t)
                     .then_some(Prop::Sneeze { progress: burst_p })
             }
+            Kind::TailChase => {
+                // 原地追自己尾巴转一圈扑抓，收尾后假装无事抬爪轻舔。
+                let chase_w = smooth(t / 0.25) * (1. - smooth((t - 2.15) / 0.25));
+                let spin_p = smooth((t - 0.18) / 2.05);
+                frame.yaw += TAU * spin_p;
+                frame.angles.0 += 0.65 * chase_w;
+                frame.angles.1 += 0.22 * chase_w;
+                frame.chest_roll += 0.22 * chase_w;
+                frame.pelvis_roll += 0.16 * chase_w;
+                frame.tail[0] += 0.55 * chase_w;
+                frame.tail[1] += 0.85 * chase_w;
+                frame.tail[3] += 1.15 * chase_w;
+                let swat = (t * 10.).sin().max(0.) * chase_w;
+                frame.paws[0].1 += 13. * swat;
+                frame.paws[0].2 += 10. * swat;
+                frame.curl[0] = frame.curl[0].max(0.5 * swat);
+
+                let lick_w = smooth((t - 2.30) / 0.16) * (1. - smooth((t - 2.90) / 0.25));
+                frame.paws[0] = frame.paws[0].mix(Point(8., 32., 22.), lick_w);
+                frame.face[1] = frame.face[1].max(0.75 * lick_w);
+                frame.face[0] *= 1. - 0.5 * lick_w;
+                None
+            }
             Kind::Dream => {
                 // 睡梦中前爪轻微抽动、耳朵轻颤并短暂露出笑眼。
                 let w = (PI * (t / DREAM_DURATION).clamp(0., 1.)).sin();
@@ -314,6 +372,7 @@ mod tests {
             Kind::Knead,
             Kind::EarScratch,
             Kind::Sneeze,
+            Kind::TailChase,
             Kind::Dream,
         ] {
             let mut easter = Easter {
@@ -337,12 +396,14 @@ mod tests {
             let mut min_eye_open = f32::MAX;
             let mut max_happy = 0_f32;
             let mut max_roll_delta = 0_f32;
+            let mut max_yaw_delta = 0_f32;
+            let mut end_yaw = base.yaw;
             let mut prev_sneeze: Option<(f32, f32)> = None;
             let mut max_sneeze_jump = 0_f32;
             let dt = 1. / 60.;
             for i in 0..(kind.duration() * 60.) as usize + 5 {
                 let mut frame = base;
-                if let Some(prop) = easter.apply(&mut frame, -0.78) {
+                if let Some(prop) = easter.apply(&mut frame, -0.78, false) {
                     saw_prop |= matches!(
                         (kind, prop),
                         (Kind::Butterfly, Prop::Butterfly { .. })
@@ -356,10 +417,15 @@ mod tests {
                     }
                     prev_sneeze = Some((frame.angles.1, frame.face[0]));
                 }
-                assert!(
-                    (frame.yaw - base.yaw).abs() < 0.01,
-                    "{kind:?} should not spin yaw"
-                );
+                if kind == Kind::TailChase {
+                    max_yaw_delta = max_yaw_delta.max((frame.yaw - base.yaw).abs());
+                    end_yaw = frame.yaw;
+                } else {
+                    assert!(
+                        (frame.yaw - base.yaw).abs() < 0.01,
+                        "{kind:?} should not spin yaw"
+                    );
+                }
                 max_root_y = max_root_y.max(frame.root.1);
                 max_paw0_y = max_paw0_y.max(frame.paws[0].1);
                 max_paw1_y = max_paw1_y.max(frame.paws[1].1);
@@ -384,9 +450,29 @@ mod tests {
                 Kind::Sneeze => {
                     assert!(saw_prop && max_root_y > 10. && max_sneeze_jump < 0.25)
                 }
+                Kind::TailChase => {
+                    assert!(
+                        max_yaw_delta > 2.5
+                            && (end_yaw - base.yaw).sin().abs() < 0.05
+                            && (end_yaw - base.yaw).cos() > 0.98
+                    );
+                }
                 Kind::Dream => assert!(max_paw0_y > 3. && !easter.active()),
             }
         }
+
+        // 深夜模式追蝴蝶应切换为微光萤火虫。
+        let night_easter = Easter {
+            warmup: 0.,
+            cooldown: 0.,
+            dream_wait: 0.,
+            current: Some((Kind::Butterfly, 0.8)),
+        };
+        let mut nf = Clip::Sit.frame(0.1);
+        assert!(matches!(
+            night_easter.apply(&mut nf, -0.78, true),
+            Some(Prop::Firefly { .. })
+        ));
 
         let mut easter = Easter {
             warmup: 0.,

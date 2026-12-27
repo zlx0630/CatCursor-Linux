@@ -46,6 +46,14 @@ enum Event {
     Middle,
     Wheel(i32, i32),
     Volume,
+    /// 默认音频输出是否正在播放未静音声音。
+    Audio(bool),
+    /// 默认音频输出是否处于静音状态。
+    Mute(bool),
+    /// 键盘按键按下节奏脉冲（不包含任何键码或文本）。
+    KeyTap,
+    /// 剪贴板发生变更通知（不读取剪贴板内容）。
+    Clipboard,
     Shape(CursorShape),
     /// 锁屏状态。尚未确认时为 None，此时不接管系统箭头。
     ScreenLock(Option<bool>),
@@ -129,7 +137,7 @@ struct Scene {
 }
 
 impl Scene {
-    /// 每次只持有当前屏幕的画布。切屏时释放旧图层，避免黑点留在旧屏。
+    /// 首次显示、恢复或屏幕重排时重新创建场景。
     /// @param s 当前屏幕几何与缩放信息
     /// @param p 当前屏幕内逻辑坐标
     /// @param scale 猫的缩放比例
@@ -161,6 +169,36 @@ impl Scene {
             last: now,
             next: now,
         }
+    }
+
+    /// 把同一只猫和指针换算到相邻屏，下一次坐标事件立即接手黑点。
+    /// @param screen 指针到达的逻辑屏幕
+    /// @param now 本次移动的采样时刻
+    fn cross_to(&mut self, screen: Screen, now: Instant) {
+        // 1. 原屏的球仍按原有切屏语义结束，拖拽期间不走这个分支。
+        if self.fetch.is_some() {
+            self.cancel_fetch(now, false);
+        }
+        self.yarn = None;
+        let dx = self.screen.x - screen.x;
+        let dy = self.screen.y - screen.y;
+        self.cat.rebase(dx as f32, dy as f32);
+        self.pointer.0 += f64::from(dx);
+        self.pointer.1 += f64::from(dy);
+
+        // 2. 保留动作时钟与步态。黑点的短拖尾使用本屏坐标，跨屏需重新采样。
+        if self.screen.scale != screen.scale {
+            self.renderer = paint::Renderer::new(screen.scale);
+        }
+        let shape = self.cursor.effective_shape();
+        let xiaohei = self.cursor.is_xiaohei();
+        self.cursor = Cursor::new(screen.scale);
+        self.cursor.set_shape(shape);
+        self.cursor.set_xiaohei(xiaohei);
+        self.cursor_dirty = true;
+        self.laser_pos = None;
+        self.screen = screen;
+        self.next = now;
     }
 
     /// 结束当前追球并把控制权还给真实指针。
@@ -365,12 +403,19 @@ impl Scene {
                 self.cat.scroll(dx, dy);
             }
             Event::Volume if !self.held => self.cat.meow(),
+            Event::Audio(playing) => self.cat.set_audio_playing(playing),
+            Event::Mute(muted) => self.cat.set_muted(muted, false),
+            Event::KeyTap if !self.held => self.cat.key_tap(),
+            Event::Clipboard if !self.held => self.cat.clipboard_changed(),
             Event::Shape(shape) => {
                 self.cursor.set_shape(shape);
                 self.cat.set_cursor_shape(shape);
             }
             Event::Configure(config) => {
                 self.cat.behaviors = config.behaviors;
+                self.cat.set_xiaohei(config.xiaohei);
+                self.renderer.set_xiaohei(config.xiaohei);
+                self.cursor.set_xiaohei(config.xiaohei);
                 if !config.behaviors.fetch && self.fetch.is_some() {
                     self.cancel_fetch(now, true);
                 }
@@ -428,6 +473,9 @@ impl Scene {
                 .clamp(0.001, 0.1);
             self.last = now;
             self.cat.behaviors = settings.behaviors;
+            self.cat.set_xiaohei(settings.xiaohei);
+            self.renderer.set_xiaohei(settings.xiaohei);
+            self.cursor.set_xiaohei(settings.xiaohei);
             let pose = self.tick(dt, settings.scale, now);
             let (cat_x, cat_y) = self.cat.position(settings.scale as f32);
             self.renderer.opacity = self.cat.opacity;
@@ -546,6 +594,11 @@ fn main() -> Result<()> {
     // Wayland 要等锁屏服务明确解锁后，才能用桌面图层替代系统箭头。
     let mut screen_locked = if wayland { None } else { Some(false) };
     let mut cursor_shape: Option<CursorShape> = None;
+    let mut audio_playing = false;
+    let mut muted = false;
+    let mut mute_seen = false;
+    let mut time_period = current_time_period();
+    let mut time_checked_at = Instant::now();
     let mut events = Vec::new();
     let mut pointer_at = Instant::now();
     let debug = env::var_os("CATCURSOR_DEBUG").is_some();
@@ -561,6 +614,13 @@ fn main() -> Result<()> {
         display.pump()?;
         sender.take(&mut events);
         let now = Instant::now();
+        if now.saturating_duration_since(time_checked_at) >= Duration::from_secs(60) {
+            time_checked_at = now;
+            time_period = current_time_period();
+            if let Some(state) = &mut scene {
+                state.cat.set_time_period(time_period);
+            }
+        }
         if !wayland && now >= pointer_at {
             if let Some((x, y)) = display.pointer()?
                 && global != Some((x, y))
@@ -594,6 +654,18 @@ fn main() -> Result<()> {
                     }
                 }
                 Some(Event::Shape(shape)) => cursor_shape = Some(shape),
+                Some(Event::Audio(playing)) => audio_playing = playing,
+                Some(Event::Mute(m)) => {
+                    let silent = !mute_seen;
+                    mute_seen = true;
+                    muted = m;
+                    if silent {
+                        if let Some(state) = &mut scene {
+                            state.cat.set_muted(m, true);
+                        }
+                        continue;
+                    }
+                }
                 _ if screen_locked == Some(true) => continue,
                 Some(Event::Move(x, y)) => global = Some((x, y)),
                 Some(Event::Left(down)) => left_down = down,
@@ -602,7 +674,19 @@ fn main() -> Result<()> {
             let screen = global
                 .filter(|_| !settings.paused)
                 .and_then(|(x, y)| display.screen(x, y));
-            if scene.as_ref().map(|s| s.screen) != screen {
+            // 两屏仍在线且有公共边时才延续追逐。锁屏、暂停、拖球和热插拔保持原重置路径。
+            if let (Some(state), Some(next)) = (&mut scene, screen)
+                && state.screen != next
+                && !left_down
+                && state.origin.is_none()
+                && !state.held
+                && state.screen.adjacent(next)
+                && display.screen(state.screen.x as f64, state.screen.y as f64)
+                    == Some(state.screen)
+            {
+                state.cross_to(next, sample);
+                display.hide(Layer::Yarn)?;
+            } else if scene.as_ref().map(|s| s.screen) != screen {
                 if let Ok(t) = &mut tray {
                     t.reset();
                 }
@@ -618,6 +702,12 @@ fn main() -> Result<()> {
                         state.cursor.set_shape(shape);
                         state.cat.set_cursor_shape(shape);
                     }
+                    state.cat.set_audio_playing(audio_playing);
+                    state.cat.set_muted(muted, true);
+                    state.cat.set_time_period(time_period);
+                    state.cat.set_xiaohei(settings.xiaohei);
+                    state.renderer.set_xiaohei(settings.xiaohei);
+                    state.cursor.set_xiaohei(settings.xiaohei);
                     if left_down {
                         state.origin = Some(pointer)
                     }
@@ -682,9 +772,91 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// 读取本机当前小时判定时段轻仪式（清晨 05–10、午后 13–15、深夜 23–05）。
+fn current_time_period() -> motion::TimePeriod {
+    std::process::Command::new("date")
+        .arg("+%H")
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .map_or(motion::TimePeriod::Normal, |h| match h {
+            5..10 => motion::TimePeriod::Morning,
+            13..15 => motion::TimePeriod::Afternoon,
+            23..=24 | 0..5 => motion::TimePeriod::Night,
+            _ => motion::TimePeriod::Normal,
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn crossing_keeps_chasing_across_mixed_scale_screens() {
+        let left = Screen {
+            x: -1280,
+            y: -60,
+            width: 1280,
+            height: 720,
+            scale: 1,
+            hz: 60,
+        };
+        let right = Screen {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale: 2,
+            hz: 144,
+        };
+        assert!(left.adjacent(right) && right.adjacent(left));
+        assert!(!left.adjacent(Screen { y: 660, ..right }));
+        assert!(!left.adjacent(left));
+        assert!(!left.adjacent(Screen { x: 20, ..right }));
+
+        // 1. 左屏助跑后立即折返，任何一次换屏都不能重播入场、移动脚底或重置朝向。
+        let start = Instant::now();
+        let mut scene = Scene::new(
+            left,
+            (900., 360.),
+            0.78,
+            motion::Behaviors::default(),
+            start,
+        );
+        let dt = 1. / 120.;
+        let mut head_first = false;
+        let mut tail_last = false;
+        for i in 0..176 {
+            let now = start + Duration::from_secs_f64(dt * i as f64);
+            let gx = -380. + (i as f64 * 5.).min(740.);
+            if i == 76 {
+                let feet = scene.cat.chase.foot_origin();
+                let velocity = scene.cat.chase.velocity();
+                let (cx, cy) = scene.cat.position(0.78);
+                for target in [right, left, right] {
+                    scene.cross_to(target, now);
+                    let (x, y) = scene.cat.position(0.78);
+                    assert!((x + target.x as f32 - cx + 1280.).abs() < 0.001);
+                    assert!((y + target.y as f32 - cy + 60.).abs() < 0.001);
+                    assert_eq!(scene.cat.chase.foot_origin(), feet);
+                    assert_eq!(scene.cat.chase.velocity(), velocity);
+                    assert_ne!(scene.cat.clip, Clip::Loading);
+                }
+            }
+            scene.pointer = (gx - scene.screen.x as f64, 300. - scene.screen.y as f64);
+            scene.input(Event::Move(gx, 300.), 0.78, now);
+            let pose = scene.tick(dt, 0.78, now);
+
+            // 2. 在同一条接缝上依次经过头、骨盆、尾梢，不能把整只猫瞬移到黑点上。
+            let x = scene.cat.position(0.78).0 + scene.screen.x as f32;
+            let joint = |index: usize| x + pose.joints[index].0 * 0.78;
+            head_first |= joint(4) > 0. && joint(0) < 0.;
+            tail_last |= joint(0) > 0. && joint(42) < 0.;
+        }
+        assert!(head_first && tail_last);
+        assert!(scene.cat.position(0.78).0 > 200.);
+    }
+
     #[test]
     fn moves_preserve_click_boundaries_and_drag_threshold() {
         let sender = Sender::new().unwrap();
@@ -979,6 +1151,7 @@ mod tests {
                 _ => {
                     let cfg = Settings {
                         orange: false,
+                        xiaohei: false,
                         scale: 0.78,
                         low_power: false,
                         hide_cursor: true,

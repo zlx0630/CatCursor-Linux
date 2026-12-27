@@ -27,6 +27,8 @@ pub struct Pet {
     last_dir: Option<(f32, f32)>,
     /// 指针相对于头部的平滑偏向（-1..1），用于歪头蹭手。
     lean: (f32, f32),
+    /// 光标安静靠近猫头时主动靠脸轻蹭的权重（0..=1）。
+    coax: f32,
     /// 再次触发抚摸前的冷却秒数。
     cooldown: f32,
 }
@@ -35,6 +37,11 @@ impl Pet {
     /// @return 是否正在播放抚摸互动（蹭手或翻肚皮）。
     pub fn active(&self) -> bool {
         self.active
+    }
+
+    /// @return 光标靠近猫头时是否正在主动靠脸轻蹭讨撸。
+    pub fn coaxing(&self) -> bool {
+        self.coax > 0.05
     }
 
     /// 检测指针在猫头附近的轻抚手势，维护抚摸阶段与退出。
@@ -62,6 +69,7 @@ impl Pet {
             self.turns = 0;
             self.last_ptr = None;
             self.last_dir = None;
+            self.coax = 0.;
             return false;
         }
 
@@ -79,6 +87,7 @@ impl Pet {
 
         // 2. 激活后按时间推进蹭手、翻肚皮和轻拍，移远超过宽限时间则退出。
         if self.active {
+            self.coax = 0.;
             self.elapsed += dt;
             if dist > 78. * reach_scale {
                 self.away += dt;
@@ -110,22 +119,33 @@ impl Pet {
             return false;
         }
 
-        // 3. 未激活时要求指针在头部附近轻柔往复蹭动满 0.42 秒。
+        // 3. 光标轻柔停靠在猫头附近时先主动拿脸轻蹭讨撸；往复蹭动满 0.42s 后无缝接进呼噜抚摸。
+        let prev = self.last_ptr.replace(pointer);
+        let speed = prev.map_or(0., |(px, py)| {
+            (pointer.0 - px).hypot(pointer.1 - py) / dt.max(0.004)
+        });
+        let coax_target = if self.cooldown <= 0. && dist <= 52. * reach_scale && speed <= 160. {
+            1.
+        } else {
+            0.
+        };
+        let coax_tau = if coax_target > self.coax { 0.24 } else { 0.16 };
+        self.coax += (coax_target - self.coax) * (1. - (-dt / coax_tau).exp());
+        if self.coax < 0.005 {
+            self.coax = 0.;
+        }
         if self.cooldown > 0. || dist > 44. * reach_scale {
             self.rub = (self.rub - dt * 1.5).max(0.);
             if dist > 56. * reach_scale {
                 self.turns = 0;
                 self.last_dir = None;
             }
-            self.last_ptr = Some(pointer);
             return false;
         }
 
-        let prev = self.last_ptr.replace(pointer);
         if let Some((px, py)) = prev {
             let (mx, my) = (pointer.0 - px, pointer.1 - py);
             let step = mx.hypot(my);
-            let speed = step / dt.max(0.004);
             if (10.0..=360.0).contains(&speed) {
                 self.rub += dt;
                 if step > 1.2 {
@@ -155,6 +175,16 @@ impl Pet {
     /// @param frame 本帧局部姿态，不写回基础步态
     pub fn apply(&self, frame: &mut Frame) {
         if !self.active {
+            if self.coax > 0.02 {
+                let cw = smooth(self.coax);
+                frame.head.0 += 3.2 * self.lean.0 * cw;
+                frame.head.1 += 1.6 * self.lean.1 * cw;
+                frame.angles.0 += 0.20 * self.lean.0 * cw;
+                frame.angles.2 -= 0.22 * self.lean.0 * cw;
+                frame.face[0] *= 1. - 0.52 * cw;
+                frame.face[1] = frame.face[1].max(0.58 * cw);
+                frame.tail[0] += 0.25 * cw;
+            }
             return;
         }
         // 1. 眯眼、爱心、呼噜声波和向指针方向轻蹭的头部姿态。
@@ -244,5 +274,26 @@ mod tests {
             pet.update((520., 300.), head, 0.78, dt, true);
         }
         assert!(!pet.active());
+    }
+
+    #[test]
+    fn hovering_near_head_coaxes_cheek_nuzzle_before_full_pet() {
+        let mut pet = Pet::default();
+        let dt = 1. / 60.;
+        let head = (300., 300.);
+        let ptr = (324., 300.);
+        for _ in 0..35 {
+            assert!(!pet.update(ptr, head, 0.78, dt, true));
+        }
+        assert!(pet.coaxing() && !pet.active(), "hovering near head should coax cheek nuzzle");
+        let base = Clip::Sit.frame(0.1);
+        let mut p = base;
+        pet.apply(&mut p);
+        assert!(p.head.0 > base.head.0 + 1.0 && p.face[1] > 0.2);
+        // 移远后主动讨蹭平滑收起。
+        for _ in 0..45 {
+            pet.update((520., 300.), head, 0.78, dt, true);
+        }
+        assert!(!pet.coaxing());
     }
 }

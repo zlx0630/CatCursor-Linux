@@ -90,6 +90,12 @@ impl Layers {
         self.grab.height = height as f32;
         self.grab.dy = dy as f32;
     }
+
+    /// 取消当前正在排队的单爪拍击，避免与三连点双爪喵喵拳叠加过伸。
+    pub fn cancel_strike(&mut self) {
+        self.strike = None;
+        self.queue.clear();
+    }
     pub fn offset(&self) -> f32 {
         self.grab.dy
     }
