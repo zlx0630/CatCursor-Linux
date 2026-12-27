@@ -14,6 +14,7 @@ enum Action {
     Lick,
     Wash,
     Stretch,
+    Cello,
 }
 
 #[derive(Default)]
@@ -40,9 +41,10 @@ impl Rest {
         // 2. 使用标准库的随机种子按 45% 概率抽取理毛或伸懒腰，其余 55% 直接安静准备睡觉。
         if self.elapsed == 0. {
             self.action = match RandomState::new().hash_one(0u8) % 20 {
-                0..=2 => Action::Lick,
-                3..=5 => Action::Wash,
-                6..=8 => Action::Stretch,
+                0..=1 => Action::Lick,
+                2..=3 => Action::Wash,
+                4..=6 => Action::Stretch,
+                7..=8 => Action::Cello,
                 _ => Action::Quiet,
             };
         }
@@ -106,6 +108,17 @@ impl Rest {
                     paw.1 += 16. * step * (1. - step);
                 }
             }
+            Action::Cello => {
+                let lick = 0.5 - 0.5 * (TAU * 3. * t).cos();
+                p.pelvis_roll -= 0.24 * w;
+                p.pelvis.0 -= 2.0 * w;
+                p.chest.0 -= 2.5 * w;
+                p.head = p.head.mix(Point(4.5, 44. - 3. * lick, 14.), w);
+                p.angles = p.angles.mix(Point(0.45, 0.28 + 0.14 * lick, -0.22), w);
+                p.paws[2] = p.paws[2].mix(Point(15., 66. + 3. * lick, 6.), w);
+                p.curl[2] = 0.08 * w;
+                p.face[10] = 0.92 * w * lick;
+            }
             Action::Quiet => {}
         }
     }
@@ -119,7 +132,13 @@ mod tests {
     #[test]
     fn activities_return_to_sitting_and_allow_sleep() {
         let base = Clip::Sit.frame(0.2);
-        for action in [Action::Lick, Action::Wash, Action::Stretch, Action::Quiet] {
+        for action in [
+            Action::Lick,
+            Action::Wash,
+            Action::Stretch,
+            Action::Cello,
+            Action::Quiet,
+        ] {
             let mut rest = Rest {
                 action,
                 elapsed: 0.36,
@@ -137,6 +156,7 @@ mod tests {
                     Action::Lick => p.face[10],
                     Action::Wash => p.paws[0].1,
                     Action::Stretch => p.pelvis.1 - p.chest.1,
+                    Action::Cello => p.paws[2].1,
                     Action::Quiet => 0.,
                 });
             }
@@ -145,6 +165,7 @@ mod tests {
                 Action::Lick => assert!(peak > 0.75),
                 Action::Wash => assert!(peak > 47.),
                 Action::Stretch => assert!(peak > 19.),
+                Action::Cello => assert!(peak > 58.),
                 Action::Quiet => assert_eq!(peak, 0.),
             }
         }

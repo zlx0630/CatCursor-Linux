@@ -71,6 +71,8 @@ pub struct Renderer {
     orange: bool,
     xiaohei: bool,
     bounds: [usize; 4],
+    /// 上一帧为纯猫体（无广域特效）时的脏矩形清零范围；`None` 表示下帧需整张画布清零。
+    clear_rect: Option<[usize; 4]>,
 }
 
 impl Renderer {
@@ -84,6 +86,7 @@ impl Renderer {
             orange: false,
             xiaohei: false,
             bounds: [0; 4],
+            clear_rect: None,
         }
     }
 
@@ -378,10 +381,27 @@ impl Renderer {
         };
         let outline = (3.1 * self.scale).max(2.35 * dpr);
         let aa = (0.65 * dpr).max(0.55);
+        let max_dist = outline + 0.5 * aa;
+        let unpack = |c: u32| -> [f32; 3] {
+            [
+                ((c >> 16) & 255) as f32,
+                ((c >> 8) & 255) as f32,
+                (c & 255) as f32,
+            ]
+        };
+        let white_rgb = unpack(WHITE);
+        let fur_rgb = unpack(fur);
+        let rim_rgb = unpack(rim);
+        let stripe_rgb = unpack(STRIPE);
+        let rim_lo = 6. * self.scale;
+        let rim_hi = 11. * self.scale;
         for y in top..bottom {
             for x in left..right {
                 let i = y * n + x;
                 let p = self.pixels[i];
+                if p.distance >= max_dist {
+                    continue;
+                }
                 let alpha = ((outline - p.distance) / aa + 0.5).clamp(0., 1.);
                 if alpha == 0. {
                     continue;
@@ -393,8 +413,7 @@ impl Renderer {
                     && (self.pixels[i.saturating_sub(1)].part != p.part
                         || self.pixels[i.saturating_sub(n)].part != p.part);
                 let rim_w = if seam {
-                    smooth(depth_diff, 6. * self.scale, 11. * self.scale)
-                        * smooth(-p.distance, 1.0, 2.2)
+                    smooth(depth_diff, rim_lo, rim_hi) * smooth(-p.distance, 1.0, 2.2)
                 } else {
                     0.
                 };
@@ -402,16 +421,14 @@ impl Renderer {
                 let dst = &mut data[4 * i..4 * i + 4];
                 let old = dst[3] as f32;
                 let out_a = (255. * alpha + old * (1. - alpha)).round().min(255.);
-                for (channel, shift) in [16, 8, 0].into_iter().enumerate() {
-                    let a = ((WHITE >> shift) & 255) as f32;
-                    let fur_c = ((fur >> shift) & 255) as f32;
-                    let rim_c = ((rim >> shift) & 255) as f32;
-                    let mut b = fur_c + (rim_c - fur_c) * rim_w;
+                for c in 0..3 {
+                    let a = white_rgb[c];
+                    let mut b = fur_rgb[c] + (rim_rgb[c] - fur_rgb[c]) * rim_w;
                     if p.stripe > 0. {
-                        b += (((STRIPE >> shift) & 255) as f32 - b) * p.stripe;
+                        b += (stripe_rgb[c] - b) * p.stripe;
                     }
                     let src = (a + (b - a) * mix) * alpha;
-                    dst[channel] = (src + dst[channel] as f32 * (1. - alpha))
+                    dst[c] = (src + dst[c] as f32 * (1. - alpha))
                         .round()
                         .min(out_a) as u8;
                 }
@@ -439,7 +456,14 @@ impl Renderer {
             self.pixels[row * n + l..row * n + r].fill(EMPTY);
         }
         self.bounds = [n, n, 0, 0];
-        self.image.data_mut().fill(0);
+        if let Some([cl, ct, cr, cb]) = self.clear_rect {
+            let data = self.image.data_mut();
+            for row in ct..cb {
+                data[(row * n + cl) * 4..(row * n + cr) * 4].fill(0);
+            }
+        } else {
+            self.image.data_mut().fill(0);
+        }
 
         // 1. 局部方向轴只缩放，关节位置还要平移到画布原点。
         let mut j = pose.joints;
@@ -622,6 +646,9 @@ impl Renderer {
         if let Some((alpha, phase, hour)) = pose.hour_chime {
             self.hour_chime(&j, alpha, phase, hour, chime_side, dpr);
         }
+        if let Some(p) = pose.power_spark {
+            self.power_spark(&j, p, dpr);
+        }
         if pose.face[12] > 0.1 {
             self.meow(
                 j[4],
@@ -647,6 +674,47 @@ impl Renderer {
         // 5. 空间传送门在整体淡化之后绘制，保持翡翠辉光清晰包裹淡入淡出的小猫。
         if let Some(portal) = pose.portal {
             self.portal(portal, dpr);
+        }
+        // 纯猫体帧记录安全清零包围盒（含阴影区域），含广域特效时下帧整张清零杜绝残影。
+        let simple_frame = pose.space_ring.is_none()
+            && pose.portal.is_none()
+            && pose.prop.is_none()
+            && pose.dig_mound.is_none()
+            && pose.run_dust.is_none()
+            && pose.scroll_dig.is_none()
+            && pose.dig_coat.is_none()
+            && pose.xiaohei_wings.is_none()
+            && pose.carry_note.is_none()
+            && pose.sleep_bubble.is_none()
+            && !pose.night_moon
+            && pose.shake_lines.is_none()
+            && pose.question.is_none()
+            && pose.break_tea.is_none()
+            && pose.notify_alert.is_none()
+            && pose.hour_chime.is_none()
+            && pose.power_spark.is_none()
+            && pose.paw_prints.iter().all(Option::is_none)
+            && pose.heixiu.iter().all(Option::is_none)
+            && pose.face[5] <= 0.01
+            && pose.face[6] <= 0.01
+            && pose.face[7] <= 0.01
+            && pose.face[8] <= 0.01
+            && pose.face[9] <= 0.01
+            && pose.face[12] <= 0.1
+            && pose.face[15] <= 0.01;
+        if simple_frame && self.bounds[0] < self.bounds[2] && self.bounds[1] < self.bounds[3] {
+            let pad = (38.0 * s).max(28.0 * dpr).ceil() as usize;
+            let ox = (ORIGIN.0 as f32 * dpr) as usize;
+            let oy = (ORIGIN.1 as f32 * dpr) as usize;
+            let sx = (56.0 * s).ceil() as usize;
+            let sy = (36.0 * s).ceil() as usize;
+            let l = self.bounds[0].min(ox.saturating_sub(sx)).saturating_sub(pad);
+            let t = self.bounds[1].min(oy.saturating_sub(sy)).saturating_sub(pad);
+            let r = (self.bounds[2].max(ox + sx) + pad).min(n);
+            let b = (self.bounds[3].max(oy + sy) + pad).min(n);
+            self.clear_rect = Some([l, t, r, b]);
+        } else {
+            self.clear_rect = None;
         }
         &self.image
     }
@@ -2476,42 +2544,55 @@ impl Renderer {
         }
     }
 
-    /// 在嘴边绘制复制事件叼起的迷你白纸条（含折角、两条细线字迹与尾段飘落淡出）。
+    /// 在嘴边绘制复制事件叼起的暖奶油色高对比小信纸（贴纸白边、折角、墨迹横线与印章点）；
+    /// 敲键或点击时沿着清晰弧线向前递送，并带拖尾星点与完成闪光。
     /// @param j 画布像素空间下的 43 个关节
-    /// 复制事件后在猫嘴边绘制迷你白纸条；敲键/点输入框时向前甩出抛物线与星点。
     /// @param phase 轻颤相位
-    /// @param drop 吐掉飘落或抛出进度（0..=1）
-    /// @param tossed 为真时向前上方抛出一小段弧线并附带白星点
+    /// @param drop 吐掉飘落或递送进度（0..=1）
+    /// @param tossed 为真时向前上方抛出一段清晰弧线并附带星光
     /// @param dpr 设备像素比
     fn carry_note(&mut self, j: &[Point; 43], phase: f32, drop: f32, tossed: bool, dpr: f32) {
         let s = self.scale;
-        if j[9].2 < -0.25 * s && !tossed {
+        if j[9].2 < -0.58 * s && !tossed {
             return;
         }
-        let alpha = (1. - drop).clamp(0., 1.);
+        let alpha = if tossed {
+            1. - smooth(drop, 0.65, 1.0)
+        } else {
+            (1. - drop).clamp(0., 1.)
+        };
         if alpha <= 0.02 {
             return;
         }
         let n = self.image.width() as f32;
-        let pad = 9.0 * dpr;
-        let anchor = j[4].along(j[9], 18.5).along(j[8], -4.5);
+        let pad = 14.0 * dpr;
+        let dot_pad = 4.0 * dpr;
+        let anchor = j[4].along(j[9], 20.0).along(j[8], -10.5);
         let dir_x = if j[9].0 >= 0. { 1.0_f32 } else { -1.0_f32 };
+        let reach = (46.0 * s).max(34.0 * dpr);
+        let lift = (26.0 * s).max(18.0 * dpr);
         let (raw_cx, raw_cy, angle, w, h) = if tossed {
-            let arc_y = -20. * s * (std::f32::consts::PI * drop).sin() + 6. * s * drop;
+            let w = (17.0 * s).max(12.8 * dpr);
+            let h = (11.5 * s).max(8.8 * dpr);
+            let start_x = anchor.0 + dir_x * (w * 0.45 + 2.0 * dpr);
+            let start_y = anchor.1 + h * 0.25;
+            let arc_y = -lift * (PI * drop).sin() + 7.0 * s * drop;
             (
-                anchor.0 + dir_x * 34. * s * drop,
-                anchor.1 + arc_y,
-                dir_x * drop * 1.15,
-                (11.5 * s).max(7.2 * dpr),
-                (8.0 * s).max(5.2 * dpr),
+                start_x + dir_x * reach * drop,
+                start_y + arc_y,
+                dir_x * drop * 1.1,
+                w,
+                h,
             )
         } else {
+            let w = (15.5 * s).max(11.5 * dpr);
+            let h = (10.5 * s).max(8.0 * dpr);
             (
-                anchor.0 + phase.sin() * 1.4 * s + drop * 6.0 * s,
-                anchor.1 + drop * 16.0 * s,
-                0.14 * phase.cos() + drop * 0.45,
-                (10.5 * s).max(6.0),
-                (7.2 * s).max(4.5),
+                anchor.0 + dir_x * (w * 0.45 + 2.0 * dpr) + phase.sin() * 1.6 * s + drop * 6.0 * s,
+                anchor.1 + h * 0.25 + drop * 16.0 * s,
+                0.16 * phase.cos() + drop * 0.45,
+                w,
+                h,
             )
         };
         let cx = raw_cx.clamp(pad, (n - pad).max(pad));
@@ -2525,52 +2606,134 @@ impl Renderer {
             anti_alias: true,
             ..Paint::default()
         };
+        let seal_rgb = if self.xiaohei {
+            (56_u8, 212_u8, 130_u8)
+        } else {
+            (232_u8, 92_u8, 92_u8)
+        };
         if tossed {
+            let trail_rgb = if self.xiaohei {
+                (214_u8, 255_u8, 232_u8)
+            } else {
+                (255_u8, 246_u8, 214_u8)
+            };
+            let start_x = anchor.0 + dir_x * (w * 0.45 + 2.0 * dpr);
+            let start_y = anchor.1 + h * 0.25;
             for k in 1..=3 {
                 let f = k as f32 * 0.14;
                 let back = (drop - f).max(0.);
-                let sx = (anchor.0 + dir_x * 34. * s * back).clamp(pad, (n - pad).max(pad));
-                let sy = (anchor.1
-                    - 20. * s * (std::f32::consts::PI * back).sin()
-                    + 6. * s * back
-                    + (k as f32 - 2.) * 3.0 * s)
-                    .clamp(pad, (n - pad).max(pad));
-                if let Some(dot) = PathBuilder::from_circle(sx, sy, (1.8 * dpr).max(1.2)) {
-                    paint.set_color_rgba8(255, 255, 255, (alpha * (0.9 - f) * 255.).round() as u8);
+                let sx = (start_x + dir_x * reach * back).clamp(dot_pad, (n - dot_pad).max(dot_pad));
+                let sy = (start_y
+                    - lift * (PI * back).sin()
+                    + 7.0 * s * back
+                    + (k as f32 - 2.) * 3.2 * s)
+                    .clamp(dot_pad, (n - dot_pad).max(dot_pad));
+                if let Some(dot) = PathBuilder::from_circle(sx, sy, (2.1 * dpr).max(1.4)) {
+                    paint.set_color_rgba8(
+                        trail_rgb.0,
+                        trail_rgb.1,
+                        trail_rgb.2,
+                        (alpha * (0.95 - f) * 255.).round() as u8,
+                    );
                     self.image
                         .fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
                 }
             }
         }
         let slip = PathBuilder::from_rect(rect);
-        let stroke = Stroke {
-            width: (1.25 * dpr).max(0.8),
+        let halo_stroke = Stroke {
+            width: (2.6 * dpr).max(1.8),
             line_join: LineJoin::Round,
             line_cap: LineCap::Round,
             ..Stroke::default()
         };
-        paint.set_color_rgba8(248, 246, 238, (245. * alpha).round() as u8);
+        paint.set_color_rgba8(246, 246, 243, (245. * alpha).round() as u8);
+        self.image
+            .stroke_path(&slip, &paint, &halo_stroke, xform, None);
+        paint.set_color_rgba8(255, 246, 206, (252. * alpha).round() as u8);
         self.image
             .fill_path(&slip, &paint, FillRule::Winding, xform, None);
-        paint.set_color_rgba8(62, 58, 52, (220. * alpha).round() as u8);
-        self.image.stroke_path(&slip, &paint, &stroke, xform, None);
+        let border_stroke = Stroke {
+            width: (1.5 * dpr).max(1.0),
+            line_join: LineJoin::Round,
+            line_cap: LineCap::Round,
+            ..Stroke::default()
+        };
+        paint.set_color_rgba8(54, 46, 38, (240. * alpha).round() as u8);
+        self.image
+            .stroke_path(&slip, &paint, &border_stroke, xform, None);
+        // 右上角折角小三角阴影。
+        let mut fold = PathBuilder::new();
+        fold.move_to(w * 0.18, -h * 0.5);
+        fold.line_to(w * 0.5, -h * 0.16);
+        fold.line_to(w * 0.18, -h * 0.16);
+        fold.close();
+        if let Some(fp) = fold.finish() {
+            paint.set_color_rgba8(232, 208, 146, (245. * alpha).round() as u8);
+            self.image
+                .fill_path(&fp, &paint, FillRule::Winding, xform, None);
+        }
+        // 两条醒目横线模拟信纸字迹。
         let mut lines = PathBuilder::new();
-        lines.move_to(-w * 0.30, -h * 0.12);
-        lines.line_to(w * 0.28, -h * 0.12);
-        lines.move_to(-w * 0.30, h * 0.16);
-        lines.line_to(w * 0.14, h * 0.16);
-        // 右上角折角小斜边。
-        lines.move_to(w * 0.22, -h * 0.5);
-        lines.line_to(w * 0.5, -h * 0.20);
+        lines.move_to(-w * 0.34, -h * 0.14);
+        lines.line_to(w * 0.12, -h * 0.14);
+        lines.move_to(-w * 0.34, h * 0.18);
+        lines.line_to(w * 0.04, h * 0.18);
         if let Some(lp) = lines.finish() {
             let line_stroke = Stroke {
-                width: (0.85 * dpr).max(0.6),
+                width: (1.15 * dpr).max(0.85),
                 line_cap: LineCap::Round,
                 ..Stroke::default()
             };
-            paint.set_color_rgba8(142, 138, 130, (200. * alpha).round() as u8);
+            paint.set_color_rgba8(98, 86, 72, (225. * alpha).round() as u8);
             self.image
                 .stroke_path(&lp, &paint, &line_stroke, xform, None);
+        }
+        // 右下角彩色小印章点，增强小尺寸下的视觉锚点。
+        if let Some(seal) = PathBuilder::from_circle(w * 0.24, h * 0.20, (1.45 * dpr).max(1.1)) {
+            paint.set_color_rgba8(
+                seal_rgb.0,
+                seal_rgb.1,
+                seal_rgb.2,
+                (245. * alpha).round() as u8,
+            );
+            self.image
+                .fill_path(&seal, &paint, FillRule::Winding, xform, None);
+        }
+        // 递送尾段弹出两颗四角小星芒。
+        if tossed && (0.40..=0.95).contains(&drop) {
+            let sp = ((drop - 0.40) / 0.55).clamp(0., 1.);
+            let sa_star = (PI * sp).sin() * alpha;
+            let sr = (3.4 * dpr).max(2.2) * (0.65 + 0.35 * sa_star);
+            let spark_st = Stroke {
+                width: (1.2 * dpr).max(0.85),
+                line_cap: LineCap::Round,
+                ..Stroke::default()
+            };
+            for (ox, oy) in [(w * 0.68, -h * 0.48), (-w * 0.62, h * 0.36)] {
+                let sx = (cx + ox).clamp(dot_pad, (n - dot_pad).max(dot_pad));
+                let sy = (cy + oy).clamp(dot_pad, (n - dot_pad).max(dot_pad));
+                let mut star = PathBuilder::new();
+                star.move_to(sx, (sy - sr).clamp(dot_pad, (n - dot_pad).max(dot_pad)));
+                star.line_to(sx, (sy + sr).clamp(dot_pad, (n - dot_pad).max(dot_pad)));
+                star.move_to((sx - sr).clamp(dot_pad, (n - dot_pad).max(dot_pad)), sy);
+                star.line_to((sx + sr).clamp(dot_pad, (n - dot_pad).max(dot_pad)), sy);
+                if let Some(sp_path) = star.finish() {
+                    paint.set_color_rgba8(
+                        seal_rgb.0,
+                        seal_rgb.1,
+                        seal_rgb.2,
+                        (240. * sa_star).round() as u8,
+                    );
+                    self.image.stroke_path(
+                        &sp_path,
+                        &paint,
+                        &spark_st,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+            }
         }
     }
 
@@ -2630,6 +2793,52 @@ impl Renderer {
             paint.set_color_rgba8(core_rgb.0, core_rgb.1, core_rgb.2, (255. * alpha).round() as u8);
             self.image
                 .fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
+        }
+    }
+
+    /// 插上电源瞬间在头顶斜上方闪现迷你闪电微光与两颗小星花。
+    /// @param j 画布上的 43 个关节
+    /// @param progress 动画进度（0..=1）
+    /// @param dpr 设备像素比
+    fn power_spark(&mut self, j: &[Point; 43], progress: f32, dpr: f32) {
+        let p = progress.clamp(0., 1.);
+        let alpha = smooth(p, 0., 0.14) * (1. - smooth(p, 0.72, 1.));
+        if alpha <= 0.02 {
+            return;
+        }
+        let s = self.scale;
+        let n = self.image.width() as f32;
+        let pad = 10.0 * dpr;
+        let cx = (j[4].0 + 18.0 * s).clamp(pad, (n - pad).max(pad));
+        let cy = (j[4].1 - (26.0 + 8.0 * p) * s).clamp(pad, (n - pad).max(pad));
+        let u = (1.1 * s).max(0.75 * dpr);
+        let bolt = [
+            Point(cx + 1.8 * u, cy - 6.2 * u, 0.),
+            Point(cx - 2.4 * u, cy + 0.2 * u, 0.),
+            Point(cx + 0.4 * u, cy + 0.2 * u, 0.),
+            Point(cx - 1.8 * u, cy + 6.2 * u, 0.),
+        ];
+        let core = if self.xiaohei { 0x46eb96 } else { 0xffcf38 };
+        self.stroke(&bolt, WHITE, (4.0 * s).max(2.6 * dpr), false, alpha);
+        self.stroke(&bolt, core, (2.0 * s).max(1.3 * dpr), false, alpha);
+        let sr = (2.4 * s).max(1.5 * dpr) * (0.65 + 0.35 * (p * TAU * 2.0).sin().abs());
+        for (ox, oy) in [(7.0_f32, -4.0_f32), (-7.0, 3.0)] {
+            let sx = (cx + ox * s).clamp(pad, (n - pad).max(pad));
+            let sy = (cy + oy * s).clamp(pad, (n - pad).max(pad));
+            self.stroke(
+                &[Point(sx, sy - sr, 0.), Point(sx, sy + sr, 0.)],
+                core,
+                (1.1 * dpr).max(0.8),
+                false,
+                alpha * 0.9,
+            );
+            self.stroke(
+                &[Point(sx - sr, sy, 0.), Point(sx + sr, sy, 0.)],
+                core,
+                (1.1 * dpr).max(0.8),
+                false,
+                alpha * 0.9,
+            );
         }
     }
 
@@ -4037,5 +4246,61 @@ mod tests {
             pri_vivid > 80 && twin_vivid > 40,
             "portal should render vividly even when cat faded: pri={pri_vivid} twin={twin_vivid}"
         );
+    }
+
+    #[test]
+    fn power_spark_renders_valid_pixels_inside_canvas() {
+        for xiaohei in [false, true] {
+            let mut r = Renderer::new(2);
+            r.set_xiaohei(xiaohei);
+            let base_pose = Clip::Sit.frame(0.2).solve().project(0.);
+            let base = r.draw(&base_pose, 0.55, false, 0., (400., 400., 800.)).data().to_vec();
+            let mut spark_pose = base_pose;
+            spark_pose.power_spark = Some(0.35);
+            let img = r.draw(&spark_pose, 0.55, false, 0., (400., 400., 800.));
+            assert_ne!(base.as_slice(), img.data(), "power spark should render visibly (xiaohei={xiaohei})");
+            let side = img.width() as usize;
+            for (i, px) in img.pixels().iter().enumerate() {
+                assert!(
+                    px.red() <= px.alpha() && px.green() <= px.alpha() && px.blue() <= px.alpha(),
+                    "invalid premultiplied pixel at {i}"
+                );
+                if px.alpha() > 0 {
+                    let (x, y) = (i % side, i / side);
+                    assert!(
+                        (1..side - 1).contains(&x) && (1..side - 1).contains(&y),
+                        "power spark pixel out of bounds at ({x}, {y})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dirty_rect_clear_matches_full_clear_exactly() {
+        let mut r = Renderer::new(2);
+        r.set_xiaohei(true);
+        let mut fx_pose = Clip::Idle.frame(0.1).solve().project(0.);
+        fx_pose.portal = Some(Portal {
+            open: 1.0,
+            phase: 0.7,
+            entering: true,
+            twin: Some((55.0, -8.0)),
+        });
+        fx_pose.heixiu = [Some((42.0, -10.0, 1.0, 1.0, 1.0, false)), None];
+        let _ = r.draw(&fx_pose, 0.55, false, 0., (400., 400., 800.));
+        assert!(r.clear_rect.is_none(), "wide effect frame must force full clear next");
+
+        let idle_pose = Clip::Idle.frame(0.1).solve().project(0.);
+        let _ = r.draw(&idle_pose, 0.55, false, 0., (400., 400., 800.));
+        assert!(r.clear_rect.is_some(), "simple frame should record dirty clear rect");
+
+        let sit_pose = Clip::Sit.frame(0.2).solve().project(0.);
+        let got = r.draw(&sit_pose, 0.55, false, 0., (400., 400., 800.)).data().to_vec();
+
+        let mut fresh = Renderer::new(2);
+        fresh.set_xiaohei(true);
+        let want = fresh.draw(&sit_pose, 0.55, false, 0., (400., 400., 800.)).data();
+        assert_eq!(got.as_slice(), want, "dirty-rect clear must match fresh full clear pixel-for-pixel");
     }
 }

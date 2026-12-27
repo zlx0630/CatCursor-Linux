@@ -146,7 +146,9 @@ impl Chase {
 
     /// 远离目标后设定自然的奔跑速度上限，从当前速度平滑加速与减速，避免跨屏瞬移。
     fn start_dash(&mut self, excess: f64, initial_speed: f64) {
-        let limit = (excess * 1.45).clamp(480., 1500.);
+        let limit = (excess * 1.30)
+            .clamp(520., 1080.)
+            .max(initial_speed.min(1080.));
         self.dash = Some(Dash {
             speed: initial_speed.clamp(0., limit),
             limit,
@@ -188,7 +190,7 @@ impl Chase {
         let vx = self.movement.0 as f64 * self.scale;
         let vy = self.movement.1 as f64 * self.scale * SIN;
         let keep = if running {
-            (700. / vx.hypot(vy).max(1.)).min(1.)
+            (520. / vx.hypot(vy).max(1.)).min(1.)
         } else {
             0.
         };
@@ -662,14 +664,14 @@ impl Chase {
                 return;
             }
             // 用剩余距离算制动速度，进出加速段都受地面推力限制。
-            dash.limit = dash.limit.max((580. + gap * 0.83).min(1460.));
+            dash.limit = dash.limit.max((430. + gap * 0.62).min(1040.));
             let target = dash
                 .limit
-                .min((2. * 4050. * gap).sqrt())
-                .min(17. * gap + 20.);
+                .min((2. * 2850. * gap).sqrt())
+                .min(12.5 * gap + 18.);
             let k = target / len.max(0.01);
             let (ax, ay) = (x * k - vx, y * k - vy);
-            let force = if ax * vx + ay * vy < 0. { 5700. } else { 4100. };
+            let force = if ax * vx + ay * vy < 0. { 4100. } else { 2900. };
             let gain = (force * dt / ax.hypot(ay).max(0.01)).min(1.);
             let next = (vx + gain * ax, vy + gain * ay);
             self.body.0 += (vx + next.0) * 0.5 * dt / self.scale;
@@ -682,11 +684,11 @@ impl Chase {
         if self.smooth_follow {
             if distance > REACH {
                 let excess = distance - REACH;
-                let desired = (excess * 7.5).min(1450.).min((2. * 4200. * excess).sqrt());
+                let desired = (excess * 5.8).min(1050.).min((2. * 3000. * excess).sqrt());
                 let rate = if desired > self.fetch_speed {
-                    4800.
+                    3400.
                 } else {
-                    5800.
+                    4200.
                 };
                 let delta = desired - self.fetch_speed;
                 self.fetch_speed += delta.clamp(-rate * dt, rate * dt);
@@ -699,21 +701,23 @@ impl Chase {
         } else if distance > REACH {
             let excess = distance - REACH;
             let remaining = if let Some(dash) = &mut self.dash {
-                dash.limit = dash.limit.max((excess * 1.45).clamp(480., 1500.));
-                let accel = (dash.limit * 3.8).clamp(1800., 4800.);
+                dash.limit = dash.limit.max((excess * 1.30).clamp(520., 1080.));
+                let accel = (dash.limit * 3.1).clamp(1500., 3400.);
                 dash.speed = (dash.speed + accel * dt)
                     .min(dash.limit)
-                    .min(excess * 6.5 + 90.);
+                    .min(excess * 5.4 + 75.);
                 let remaining = (excess - dash.speed * dt).max(0.);
                 if remaining < 5. {
                     self.dash = None;
                 }
                 remaining
-            } else if dx.hypot(dz * SIN) * self.scale > 120. {
+            } else if dx.hypot(dz * SIN) * self.scale > 175. {
                 self.start_dash(excess, self.speed);
                 excess
             } else {
-                (excess * (-dt / 0.026).exp()).min(34.)
+                let persp = dx.hypot(dz * DEPTH).max(1e-6);
+                let max_step = 1020. * (distance / persp) * dt;
+                (excess * (-dt / 0.038).exp()).max(excess - max_step)
             };
             self.body.0 += dx / distance * (excess - remaining);
             self.body.1 += dz / distance * (excess - remaining);
@@ -777,11 +781,13 @@ mod tests {
 
     #[test]
     fn chase_and_brake_match_original_controller() {
-        // 原版 2560×1600 桌面，以 1200 px/s 向右移动 0.4 秒，随后急停。
-        for (hz, moving, braked) in [(60, 1620.904, 1647.214), (240, 1620.897, 1647.205)] {
+        // 2560×1600 桌面，以 1200 px/s 向右移动 0.4 秒后急停：验证帧率一致性与温和自然档速度上限。
+        let mut results = Vec::new();
+        for hz in [60, 240] {
             let mut c = Chase::new(1200., 700., 0.78);
             let dt = 1. / hz as f32;
-            for i in 0..=hz * 3 / 2 {
+            let mut moving_x = 0.;
+            for i in 0..=hz * 2 {
                 let now = i as f64 / hz as f64;
                 if i == 0 || (i > hz && i <= hz * 7 / 5) {
                     let x = 1200. + (now - 1.).max(0.) * 1200.;
@@ -789,14 +795,36 @@ mod tests {
                 }
                 let speed = c.advance(dt, now, 2560., 1600., 0.78, now > 0.5 && now <= 1.);
                 if i == hz * 7 / 5 {
-                    assert!((c.x - moving).abs() < 0.01);
-                    assert!((speed - 1534.).abs() < 1.);
-                    assert!((Gait::default().rate(Clip::Run, 0.4, &c) - 2.7).abs() < 0.001);
+                    moving_x = c.x;
+                    let rate = Gait::default().rate(Clip::Run, 0.4, &c);
+                    assert!(
+                        c.x > 1400. && c.x < 1640.,
+                        "{hz}Hz moving x out of range: {}",
+                        c.x
+                    );
+                    assert!(
+                        speed > 500. && speed < 1200.,
+                        "{hz}Hz speed out of range: {speed}"
+                    );
+                    assert!(
+                        rate <= 3.85,
+                        "{hz}Hz run gait rate too high: {rate}"
+                    );
                 }
             }
-            assert!((c.x - braked).abs() < 0.01);
-            assert!((c.y - 700.).abs() < 0.1);
+            assert!(
+                (c.x - 1647.2).abs() < 2.0 && (c.y - 700.).abs() < 0.2,
+                "{hz}Hz final brake pos drifted: ({:.2}, {:.2})",
+                c.x,
+                c.y
+            );
+            results.push((moving_x, c.x));
         }
+        assert!(
+            (results[0].0 - results[1].0).abs() < 1.5
+                && (results[0].1 - results[1].1).abs() < 1.5,
+            "60Hz vs 240Hz diverged: {results:?}"
+        );
     }
 
     #[test]

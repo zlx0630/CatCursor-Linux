@@ -93,7 +93,6 @@ impl Settings {
                 hunt: enabled("hunt"),
                 rest: enabled("rest"),
                 fetch: enabled("fetch"),
-                pet: enabled("pet"),
                 easter: enabled("easter"),
             },
             paused: false,
@@ -444,7 +443,6 @@ impl ksni::Tray for Tray {
                     toggle("捕猎与飞扑", "hunt", |b| &mut b.hunt),
                     toggle("随机待机动作", "rest", |b| &mut b.rest),
                     toggle("松手后追球", "fetch", |b| &mut b.fetch),
-                    toggle("抚摸互动", "pet", |b| &mut b.pet),
                     toggle(
                         "趣味彩蛋（生气/追蝶/追尾/喷嚏/做梦）",
                         "easter",
@@ -655,16 +653,10 @@ mod tests {
                 && options.fetch
                 && options.rest
                 && options.details
-                && options.pet
                 && options.easter
         );
-        let extra = Settings::parse(&update_key(
-            &update_key(&updated, "pet", "false"),
-            "easter",
-            "0",
-        ))
-        .behaviors;
-        assert!(!extra.pet && !extra.easter && extra.hunt);
+        let extra = Settings::parse(&update_key(&updated, "easter", "0")).behaviors;
+        assert!(!extra.easter && extra.hunt);
     }
 
     #[test]

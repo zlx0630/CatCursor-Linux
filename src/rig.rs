@@ -194,6 +194,8 @@ pub struct Pose {
     pub space_ring: Option<(f32, f32)>,
     /// 青耳小黑空间传送门（远距闪现与追球换位）。
     pub portal: Option<Portal>,
+    /// 插上电源瞬间头顶闪现的充能闪电微光：Some(progress 0..=1)。
+    pub power_spark: Option<f32>,
     /// 躯干、耳朵、阴影和特效的绘制参数。
     pub shape: [f32; 12],
 }

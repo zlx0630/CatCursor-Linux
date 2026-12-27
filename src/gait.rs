@@ -67,9 +67,9 @@ impl Gait {
         // 1. 朝向屏幕纵深时允许更大的步幅，补偿透视缩短。
         let running = clip == Clip::Run;
         let (length, ease, limit) = if running {
-            (100., 2.9, 4.6 * 1.02)
+            (112., 2.7, 3.75 * 1.02)
         } else {
-            (40., 2.4, 3.5 * 1.02)
+            (44., 2.3, 3.0 * 1.02)
         };
         self.stride =
             (chase.speed() / (length * ease)).clamp(1., 1.32 + 0.48 * chase.yaw.cos().powi(4));
@@ -89,15 +89,15 @@ impl Gait {
             rate = rate.signum()
                 * if let Some(t) = air {
                     self.airborne = (PI * t).sin() * 9. * smooth(1., 2.4, ratio);
-                    limit + (2.7 - limit) * mix
+                    limit + (2.35 - limit) * mix
                 } else {
-                    limit * (1. + 0.45 * mix)
+                    limit * (1. + 0.25 * mix)
                 };
         } else {
             rate = rate.clamp(-limit, limit);
         }
-        if running && rate.abs() < 1.6 && rate >= -0.3 {
-            rate = 1.6;
+        if running && rate.abs() < 1.35 && rate >= -0.3 {
+            rate = 1.35;
         }
         rate
     }

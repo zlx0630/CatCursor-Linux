@@ -197,6 +197,7 @@ impl Frame {
             xiaohei_mood: XiaoheiMood::Normal,
             space_ring: None,
             portal: None,
+            power_spark: None,
             shape: [
                 up,
                 length,

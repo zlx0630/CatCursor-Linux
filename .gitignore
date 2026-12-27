@@ -3,3 +3,4 @@ kwin-effect/build/
 compile_commands.json
 
 /target/
+kwin-effect/lock/target/

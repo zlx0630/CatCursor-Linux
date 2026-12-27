@@ -10,7 +10,6 @@ pub mod interact;
 pub mod layers;
 pub mod motion;
 pub mod paint;
-pub mod pet;
 pub mod rest;
 pub mod rig;
 

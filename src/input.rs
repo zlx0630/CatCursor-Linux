@@ -2,6 +2,7 @@
 
 mod kwin;
 mod mouse;
+mod power;
 mod volume;
 
 use crate::Sender;
@@ -61,6 +62,18 @@ impl Input {
                     if let Err(err) = async_io::block_on(volume::listen(volume_stop, volume_sender))
                     {
                         eprintln!("catcursor: 音量监听停止: {err}");
+                    }
+                })?,
+        );
+
+        let power_stop = listener.try_clone()?;
+        let power_sender = sender.clone();
+        input.workers.push(
+            thread::Builder::new()
+                .name("power".into())
+                .spawn(move || {
+                    if let Err(err) = async_io::block_on(power::listen(power_stop, power_sender)) {
+                        eprintln!("catcursor: 电源监听停止: {err}");
                     }
                 })?,
         );

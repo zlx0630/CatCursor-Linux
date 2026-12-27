@@ -12,7 +12,6 @@ mod interact;
 mod layers;
 mod motion;
 mod paint;
-mod pet;
 mod rest;
 mod rig;
 mod tray;
@@ -60,6 +59,13 @@ enum Event {
     Notify,
     /// 从托盘菜单快捷扔出毛线球。
     TossYarn,
+    /// 主电源插拔与低电量变化（仅读 sysfs 主机电源，忽略外设电池）。
+    Power {
+        plugged: Option<bool>,
+        low_battery: bool,
+    },
+    /// 当前活动窗口是否处于全屏状态（仅布尔值）。
+    Fullscreen(bool),
     Shape(CursorShape),
     /// 锁屏状态。尚未确认时为 None，此时不接管系统箭头。
     ScreenLock(Option<bool>),
@@ -822,6 +828,11 @@ impl Scene {
             Event::Audio(playing) => self.cat.set_audio_playing(playing),
             Event::AudioDevice if !self.held => self.cat.audio_device_changed(),
             Event::Mute(muted) => self.cat.set_muted(muted, false),
+            Event::Power {
+                plugged,
+                low_battery,
+            } => self.cat.power_changed(plugged, low_battery),
+            Event::Fullscreen(active) => self.cat.set_fullscreen(active),
             Event::KeyTap if !self.held => self.cat.key_tap(),
             Event::Clipboard if !self.held => self.cat.clipboard_changed(),
             Event::Notify if !self.held => self.cat.desktop_notify(),

@@ -13,6 +13,7 @@ use zbus::{Connection, Message, MessageStream, Proxy, connection::Builder};
 const KWIN: &str = "org.kde.KWin";
 const EFFECT: &str = "kwin_effect_catcursor";
 const SCRIPT: &str = "catcursor-pointer";
+const FULLSCREEN_SCRIPT: &str = "catcursor-fullscreen";
 /// 插件每 500 毫秒发送心跳，三次未收到则退回脚本。
 const STALE: Duration = Duration::from_millis(1500);
 /// 休眠唤醒时 KWin D-Bus 响应偏慢，给方法调用留足超时窗口。
@@ -57,6 +58,11 @@ impl Pointer {
 
     fn wheel(&self, dx: i32, dy: i32) {
         self.0.send(Event::Wheel(dx, dy));
+    }
+
+    /// 仅接收当前活动窗口是否全屏的布尔状态，不读取窗口标题或内容。
+    fn fullscreen(&self, active: bool) {
+        self.0.send(Event::Fullscreen(active));
     }
 }
 
@@ -321,6 +327,23 @@ async fn listen_once(
         return Ok(true);
     }
     let mut scripted = false;
+    let fs_path = runtime.join("catcursor-fullscreen.js");
+    let fs_scripted = match start_script(
+        &bus,
+        &scripting,
+        &fs_path,
+        &name,
+        FULLSCREEN_SCRIPT,
+        include_str!("../../kwin/fullscreen.js"),
+    )
+    .await
+    {
+        Ok(()) => true,
+        Err(err) => {
+            eprintln!("catcursor: 全屏监听脚本暂不可用: {err:#}");
+            false
+        }
+    };
     let monitor = async {
         // 2. 仅订阅 KWin 的真实指针坐标与光标形状信号，不拿键盘输入框焦点污染鼠标形态。
         let bridge = Proxy::new(&bus, KWIN, "/catcursor", "org.catcursor.PointerBridge").await?;
@@ -468,7 +491,21 @@ async fn listen_once(
             },
         )
         .await;
-        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(&path);
+    }
+    if fs_scripted {
+        let _ = future::or(
+            async {
+                Timer::after(UNLOAD_TIMEOUT).await;
+            },
+            async {
+                let _ = scripting
+                    .call_noreply("unloadScript", &(FULLSCREEN_SCRIPT,))
+                    .await;
+            },
+        )
+        .await;
+        let _ = fs::remove_file(&fs_path);
     }
     result
 }
