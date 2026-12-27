@@ -1,0 +1,13 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Id": "catcursor-lock",
+        "Name": "CatCursor on the lock screen",
+        "Name[zh_CN]": "锁屏猫猫光标",
+        "Description[zh_CN]": "在锁屏时让小猫追逐黑点，解锁后交还桌面光标。",
+        "Version": "0.1.0",
+        "License": "MIT",
+        "EnabledByDefault": false
+    },
+    "X-Plasma-API": "declarativescript"
+}

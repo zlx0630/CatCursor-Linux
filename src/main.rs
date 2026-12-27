@@ -47,6 +47,8 @@ enum Event {
     Wheel(i32, i32),
     Volume,
     Shape(CursorShape),
+    /// 锁屏状态。尚未确认时为 None，此时不接管系统箭头。
+    ScreenLock(Option<bool>),
     Configure(Settings),
     Quit,
 }
@@ -541,6 +543,8 @@ fn main() -> Result<()> {
     let mut scene: Option<Scene> = None;
     let mut global = None;
     let mut left_down = false;
+    // Wayland 要等锁屏服务明确解锁后，才能用桌面图层替代系统箭头。
+    let mut screen_locked = if wayland { None } else { Some(false) };
     let mut cursor_shape: Option<CursorShape> = None;
     let mut events = Vec::new();
     let mut pointer_at = Instant::now();
@@ -581,9 +585,18 @@ fn main() -> Result<()> {
                     }
                     settings = config;
                 }
+                Some(Event::ScreenLock(locked)) => {
+                    screen_locked = locked;
+                    // 锁屏时撤下所有桌面图层，解锁后等新坐标重建，避免延续上次拖拽。
+                    if locked == Some(true) {
+                        global = None;
+                        left_down = false;
+                    }
+                }
+                Some(Event::Shape(shape)) => cursor_shape = Some(shape),
+                _ if screen_locked == Some(true) => continue,
                 Some(Event::Move(x, y)) => global = Some((x, y)),
                 Some(Event::Left(down)) => left_down = down,
-                Some(Event::Shape(shape)) => cursor_shape = Some(shape),
                 _ => {}
             }
             let screen = global
@@ -648,7 +661,7 @@ fn main() -> Result<()> {
         display.pump()?;
         let replacement = display.visible(Layer::Laser)
             || (scene.as_ref().is_some_and(|s| s.held) && display.visible(Layer::Yarn));
-        input.set_hidden(settings.hide_cursor && replacement);
+        input.set_hidden(screen_locked == Some(false) && settings.hide_cursor && replacement);
 
         // 3. 显示连接、指针和托盘事件均可提前唤醒，无需在睡眠帧之间轮询。
         if !wayland {

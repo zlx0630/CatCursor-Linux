@@ -1,0 +1,2 @@
+module org.catcursor.lock
+plugin catcursorlock

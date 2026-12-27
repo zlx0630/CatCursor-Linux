@@ -1,0 +1,13 @@
+[package]
+name = "catcursor-lock"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+path = "../../src/lock_cursor.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+tiny-skia = "0.12"

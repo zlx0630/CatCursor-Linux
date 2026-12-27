@@ -41,7 +41,21 @@ Arch / Manjaro 上构建插件需要 CMake、Ninja、curl、Qt 6、KF6 Config、
 ./kwin-effect/install.sh
 ```
 
-插件依赖 KWin 的 C++ ABI，KWin 升级后需要重新构建。已加载的同名二进制可能被 KWin 缓存，替换后可注销再登录。主程序按需加载插件，不改 kwinrc 或光标主题。插件会留在 KWin 进程中，继续通过会话总线发送坐标。主程序只在替代指针已提交且插件坐标流有效时刷新 `$XDG_RUNTIME_DIR/catcursor-hide-cursor`。暂停或正常退出会清除心跳，异常退出后插件约 2 秒恢复系统箭头。
+插件依赖 KWin 的 C++ ABI，KWin 升级后需要重新构建。已加载的同名二进制可能被 KWin 缓存，替换后可注销再登录。主程序按需加载插件，不改 kwinrc 或光标主题。插件会留在 KWin 进程中，继续通过会话总线发送坐标。主程序监听 KDE 锁屏状态。锁屏时撤下小猫和替代指针，并归还系统箭头。解锁后收到新坐标再重建图层。主程序只在确认解锁、替代指针已提交且插件坐标流有效时刷新 `$XDG_RUNTIME_DIR/catcursor-hide-cursor`。暂停或正常退出会清除心跳，异常退出后插件约 2 秒恢复系统箭头。
+
+### KDE 锁屏追逐（可选）
+
+锁屏时，桌面程序照常撤下图层。可选的 `catcursor-lock` 模块在 KWin 内复用同一套追赶动作、毛色、大小和黑点画布。它只在锁屏时跟随鼠标位置，不接收按键、点击或密码。黑点跟手，小猫独立追赶。锁屏页隐藏指针时暂停绘制，解锁后销毁场景。模块独立于桌面托盘的暂停开关，不改系统光标主题，也不作用于开机登录页。
+
+需要与运行中 KWin 匹配的 6.8 系列开发文件、Qt 6、CMake、Ninja 和 Rust。原生模块运行在合成器内，先在隔离会话测试。首次安装到当前用户后，在系统设置的 KWin 脚本中启用「锁屏猫猫光标」。
+
+```bash
+cmake -S kwin-effect/lock -B build/lock -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+cmake --build build/lock
+cmake --install build/lock --strip
+```
+
+KWin 版本变化时模块会停止加载，重新构建前使用系统指针。关闭脚本或在 CatCursor 设置里保留系统指针，下一次锁屏就不会接管。升级前先停用脚本，避免覆盖正在使用的动态库。
 
 ### 转晕和撒娇
 

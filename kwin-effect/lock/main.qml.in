@@ -1,0 +1,6 @@
+import QtQuick
+
+Loader {
+    active: Qt.application.version === "@KWin_VERSION@"
+    source: "Chase.qml"
+}
