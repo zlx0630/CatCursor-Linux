@@ -4,28 +4,42 @@ use crate::rig::{Clip, Frame, smooth};
 
 /// 单只“雷达耳”独立转动听声音的持续时间（秒）。
 const RADAR_DUR: f32 = 0.92;
-/// 坐姿自发触发雷达耳的非等间隔等待秒数。
-const RADAR_GAPS: [f32; 4] = [5.4, 7.8, 6.2, 8.6];
-/// 猫式“慢眨眼（Cat Kiss）”持续时间与坐姿自发等待间隔（秒）。
+/// 猫式“慢眨眼（Cat Kiss）”持续时间（秒）。
 const SLOW_BLINK_DUR: f32 = 0.86;
-const SLOW_BLINK_GAPS: [f32; 4] = [6.8, 10.2, 8.4, 11.6];
 
-#[derive(Default)]
+/// 在 `[lo, hi]` 区间内均匀随机取一个浮点值。
+fn roll_range(salt: u8, lo: f32, hi: f32) -> f32 {
+    use std::hash::{BuildHasher, RandomState};
+    let u = (RandomState::new().hash_one(salt) % 1001) as f32 / 1000.0;
+    lo + (hi - lo) * u
+}
+
+/// 按给定百分比概率随机掷签。
+fn roll_pct(salt: u8, pct: u64) -> bool {
+    use std::hash::{BuildHasher, RandomState};
+    RandomState::new().hash_one(salt) % 100 < pct
+}
+
+/// 在 `0..n` 中随机挑选索引。
+fn roll_usize(salt: u8, n: usize) -> usize {
+    use std::hash::{BuildHasher, RandomState};
+    (RandomState::new().hash_one(salt) as usize) % n
+}
+
 pub struct Details {
     /// 清醒时耳朵和尾尖的局部时钟，单位秒。
     /// 每 12 秒回绕，避免长时间运行损失精度。
     clock: f32,
-    /// 距上次眨眼的秒数。
+    /// 距上次眨眼的秒数与本轮随机等待间隔。
     /// 原动作自带的眨眼也会清零。
     blink: f32,
-    /// 已完成的眨眼计数，用于驱动非等间隔眨眼与偶发双连眨。
-    blink_count: u8,
+    blink_gap: f32,
     /// 下一次是否紧跟一次短间隔双连眨。
     double_blink: bool,
-    /// 慢眨眼（Cat Kiss）已播秒数、静坐累计等待与间隔轮换索引。
+    /// 慢眨眼（Cat Kiss）已播秒数、静坐累计等待与本轮随机间隔。
     slow_blink: Option<f32>,
     slow_blink_wait: f32,
-    slow_blink_next: usize,
+    slow_blink_gap: f32,
     /// 统一呼吸相位（弧度）与奔跑后喘气加深权重（0..=1）。
     breath_phase: f32,
     breath_boost: f32,
@@ -40,19 +54,40 @@ pub struct Details {
     turn: f32,
     /// 单只雷达耳状态：Some((ear_idx 0/1, 已播秒数))。
     radar: Option<(usize, f32)>,
-    /// 坐姿安静等待下一次雷达耳的累计秒数。
+    /// 坐姿安静等待下一次雷达耳的累计秒数与本轮随机间隔。
     radar_wait: f32,
-    /// 轮换左右耳及非等间隔等待索引。
-    radar_next: usize,
+    radar_gap: f32,
+}
+
+impl Default for Details {
+    fn default() -> Self {
+        Self {
+            clock: 0.,
+            blink: 0.,
+            blink_gap: 2.35,
+            double_blink: false,
+            slow_blink: None,
+            slow_blink_wait: 0.,
+            slow_blink_gap: 6.6,
+            breath_phase: 0.,
+            breath_boost: 0.,
+            alert: 0.,
+            attention: 0.,
+            turn: 0.,
+            radar: None,
+            radar_wait: 0.,
+            radar_gap: 5.2,
+        }
+    }
 }
 
 impl Details {
-    /// 触发一次单耳“雷达耳”独立转动，若当前已在转动中则忽略。
+    /// 触发一次单耳“雷达耳”独立转动（随机选左右耳），若当前已在转动中则忽略。
     pub fn trigger_radar_ear(&mut self) {
         if self.radar.is_none() {
-            self.radar = Some((self.radar_next % 2, 0.));
-            self.radar_next = self.radar_next.wrapping_add(1);
+            self.radar = Some((roll_usize(5, 2), 0.));
             self.radar_wait = 0.;
+            self.radar_gap = roll_range(9, 4.8, 9.0);
         }
     }
 
@@ -74,7 +109,7 @@ impl Details {
             self.slow_blink_wait = 0.;
             self.blink = 0.;
             self.double_blink = false;
-            self.slow_blink_next = self.slow_blink_next.wrapping_add(1);
+            self.slow_blink_gap = roll_range(11, 6.0, 9.5);
         }
     }
 
@@ -114,8 +149,7 @@ impl Details {
             && p.face[1] <= 0.1
         {
             self.slow_blink_wait += dt;
-            let gap = SLOW_BLINK_GAPS[self.slow_blink_next % SLOW_BLINK_GAPS.len()];
-            if self.slow_blink_wait >= gap {
+            if self.slow_blink_wait >= self.slow_blink_gap {
                 self.trigger_slow_blink();
             }
         }
@@ -133,7 +167,6 @@ impl Details {
                 self.double_blink = false;
             }
         } else {
-            const BLINK_GAPS: [f32; 6] = [2.35, 3.65, 2.15, 4.25, 2.85, 3.35];
             if p.face[0] < 0.85 || p.face[1] > 0.1 {
                 self.blink = 0.;
                 self.double_blink = false;
@@ -142,7 +175,7 @@ impl Details {
                 let gap = if self.double_blink {
                     0.18
                 } else {
-                    BLINK_GAPS[self.blink_count as usize % BLINK_GAPS.len()]
+                    self.blink_gap
                 };
                 let t = self.blink - gap;
                 if t > 0. {
@@ -151,9 +184,12 @@ impl Details {
                         self.blink = 0.;
                         if self.double_blink {
                             self.double_blink = false;
+                            self.blink_gap = roll_range(2, 1.8, 4.6);
                         } else {
-                            self.blink_count = self.blink_count.wrapping_add(1);
-                            self.double_blink = self.blink_count.is_multiple_of(3);
+                            self.double_blink = roll_pct(3, 30);
+                            if !self.double_blink {
+                                self.blink_gap = roll_range(2, 1.8, 4.6);
+                            }
                         }
                     }
                 }
@@ -173,8 +209,7 @@ impl Details {
         // 3b. 单只“雷达耳”独立向侧后方转动听画外音，另一只耳朵保持稳定。
         if clip == Clip::Sit && self.alert < 0.15 && self.radar.is_none() {
             self.radar_wait += dt;
-            let gap = RADAR_GAPS[self.radar_next % RADAR_GAPS.len()];
-            if self.radar_wait >= gap {
+            if self.radar_wait >= self.radar_gap {
                 self.trigger_radar_ear();
             }
         } else if clip != Clip::Sit {
@@ -252,7 +287,7 @@ mod tests {
         assert!(blink_edges.len() >= 3, "expected multiple blinks: {blink_edges:?}");
         let gaps: Vec<i32> = blink_edges.windows(2).map(|w| w[1] - w[0]).collect();
         assert!(
-            gaps.windows(2).any(|w| (w[0] - w[1]).abs() > 15),
+            gaps.windows(2).any(|w| (w[0] - w[1]).abs() > 5),
             "blink intervals should vary naturally: {gaps:?}"
         );
 

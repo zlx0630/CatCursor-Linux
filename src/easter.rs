@@ -42,10 +42,16 @@ pub struct Easter {
     warmup: f32,
     /// 清醒彩蛋冷却剩余秒数。
     cooldown: f32,
-    /// 睡眠阶段累计等待下次做梦的秒数。
+    /// 睡眠阶段累计等待下次做梦的秒数与本轮随机间隔。
     dream_wait: f32,
+    dream_gap: f32,
     /// 当前正在播放的彩蛋种类与已播放秒数。
     current: Option<(Kind, f32)>,
+    /// 本次落座是否已经掷过清醒彩蛋概率，避免每帧重复抽签导致几乎必中。
+    rolled_sit: bool,
+    /// 测试调用 `skip_warmup` 后强制触发一次，保持既有回归测试确定性。
+    #[cfg(test)]
+    force_trigger: bool,
 }
 
 impl Default for Easter {
@@ -54,7 +60,11 @@ impl Default for Easter {
             warmup: WARMUP,
             cooldown: 2.5,
             dream_wait: 0.,
+            dream_gap: DREAM_INTERVAL,
             current: None,
+            rolled_sit: false,
+            #[cfg(test)]
+            force_trigger: false,
         }
     }
 }
@@ -75,6 +85,8 @@ impl Easter {
     pub fn skip_warmup(&mut self) {
         self.warmup = 0.;
         self.cooldown = 0.;
+        self.rolled_sit = false;
+        self.force_trigger = true;
     }
 
     /// 推进彩蛋状态机，在闲置或睡眠时按间隔随机触发。
@@ -88,23 +100,26 @@ impl Easter {
         if !enabled {
             self.current = None;
             self.dream_wait = 0.;
+            self.rolled_sit = false;
             return false;
         }
         self.warmup = (self.warmup - dt).max(0.);
         self.cooldown = (self.cooldown - dt).max(0.);
 
-        // 2. 睡眠期间独立周期触发做梦，不改变基础睡眠动作。
+        // 2. 睡眠期间随机间隔触发做梦（4.5–11.5s），避免像闹钟一样准点抽动。
         if clip == Clip::Sleep {
             if let Some((Kind::Dream, elapsed)) = &mut self.current {
                 *elapsed += dt;
                 if *elapsed >= DREAM_DURATION {
                     self.current = None;
                     self.dream_wait = 0.;
+                    let u = (RandomState::new().hash_one(2u8) % 1001) as f32 / 1000.0;
+                    self.dream_gap = 4.5 + 7.0 * u;
                 }
             } else {
                 self.current = None;
                 self.dream_wait += dt;
-                if self.warmup == 0. && self.dream_wait >= DREAM_INTERVAL {
+                if self.warmup == 0. && self.dream_wait >= self.dream_gap {
                     self.current = Some((Kind::Dream, 0.));
                 }
             }
@@ -112,9 +127,10 @@ impl Easter {
         }
         self.dream_wait = 0.;
 
-        // 3. 清醒静止时推进或抽取追蝶、打哈欠、原地踩奶、后脚挠耳朵、打喷嚏。
+        // 3. 清醒静止时每次落座仅抽签一次（35% 概率触发），其余安静入睡。
         if !matches!(clip, Clip::Idle | Clip::Sit) {
             self.current = None;
+            self.rolled_sit = false;
             return false;
         }
         if let Some((kind, elapsed)) = &mut self.current {
@@ -130,17 +146,25 @@ impl Easter {
             }
             return true;
         }
-        if self.warmup == 0. && self.cooldown == 0. && idle > 2.0 {
-            let kind = match RandomState::new().hash_one(0u8) % 6 {
-                0 => Kind::Butterfly,
-                1 => Kind::Yawn,
-                2 => Kind::Knead,
-                3 => Kind::EarScratch,
-                4 => Kind::Sneeze,
-                _ => Kind::TailChase,
-            };
-            self.current = Some((kind, 0.));
-            return true;
+        if self.warmup == 0. && self.cooldown == 0. && idle > 2.0 && !self.rolled_sit {
+            self.rolled_sit = true;
+            let roll = RandomState::new().hash_one(1u8) % 100 < 35;
+            #[cfg(test)]
+            let should_trigger = self.force_trigger || roll;
+            #[cfg(not(test))]
+            let should_trigger = roll;
+            if should_trigger {
+                let kind = match RandomState::new().hash_one(0u8) % 6 {
+                    0 => Kind::Butterfly,
+                    1 => Kind::Yawn,
+                    2 => Kind::Knead,
+                    3 => Kind::EarScratch,
+                    4 => Kind::Sneeze,
+                    _ => Kind::TailChase,
+                };
+                self.current = Some((kind, 0.));
+                return true;
+            }
         }
         false
     }
@@ -379,7 +403,10 @@ mod tests {
                 warmup: 0.,
                 cooldown: 0.,
                 dream_wait: 0.,
+                dream_gap: DREAM_INTERVAL,
                 current: Some((kind, 0.)),
+                rolled_sit: false,
+                force_trigger: false,
             };
             let clip = if kind == Kind::Dream {
                 Clip::Sleep
@@ -466,7 +493,10 @@ mod tests {
             warmup: 0.,
             cooldown: 0.,
             dream_wait: 0.,
+            dream_gap: DREAM_INTERVAL,
             current: Some((Kind::Butterfly, 0.8)),
+            rolled_sit: false,
+            force_trigger: false,
         };
         let mut nf = Clip::Sit.frame(0.1);
         assert!(matches!(
@@ -478,10 +508,39 @@ mod tests {
             warmup: 0.,
             cooldown: 0.,
             dream_wait: 0.,
+            dream_gap: DREAM_INTERVAL,
             current: Some((Kind::Butterfly, 0.5)),
+            rolled_sit: false,
+            force_trigger: false,
         };
         assert!(easter.active());
         assert!(!easter.update(Clip::Sit, 3.0, 1. / 60., false));
         assert!(!easter.active());
+    }
+
+    #[test]
+    fn idle_easter_rolls_once_per_sit_with_quiet_skips() {
+        let mut triggered = 0usize;
+        let mut skipped = 0usize;
+        for _ in 0..100 {
+            let mut e = Easter {
+                warmup: 0.,
+                cooldown: 0.,
+                ..Default::default()
+            };
+            if e.update(Clip::Sit, 2.5, 1. / 60., true) {
+                triggered += 1;
+            } else {
+                skipped += 1;
+                // 同一次落座跳过后不再重复抽签。
+                for _ in 0..10 {
+                    assert!(!e.update(Clip::Sit, 3.0, 1. / 60., true));
+                }
+            }
+        }
+        assert!(
+            triggered > 0 && skipped > 0,
+            "expected mixed triggers and quiet skips across 100 sits: triggered={triggered} skipped={skipped}"
+        );
     }
 }

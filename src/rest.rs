@@ -37,9 +37,9 @@ impl Rest {
             *self = Self::default();
             return false;
         }
-        // 2. 使用标准库的随机种子选择一次，提升动作出现概率至 90%。
+        // 2. 使用标准库的随机种子按 45% 概率抽取理毛或伸懒腰，其余 55% 直接安静准备睡觉。
         if self.elapsed == 0. {
-            self.action = match RandomState::new().hash_one(0u8) % 10 {
+            self.action = match RandomState::new().hash_one(0u8) % 20 {
                 0..=2 => Action::Lick,
                 3..=5 => Action::Wash,
                 6..=8 => Action::Stretch,

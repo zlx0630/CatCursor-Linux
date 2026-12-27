@@ -18,8 +18,8 @@ use tiny_skia::{
 
 use crate::{Event, Sender, motion::Behaviors};
 
-/// 原版托盘的小、中、大三档缩放比例。
-const SCALES: [f64; 3] = [0.55, 0.78, 1.16];
+/// 原版托盘的四档缩放比例（补充 0.65 折中档）。
+const SCALES: [f64; 4] = [0.55, 0.65, 0.78, 1.16];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
@@ -85,7 +85,7 @@ impl Settings {
                 .parse()
                 .ok()
                 .filter(|s| SCALES.contains(s))
-                .unwrap_or(SCALES[1]),
+                .unwrap_or(SCALES[2]),
             low_power: matches!(get("lowPower"), "true" | "1"),
             hide_cursor: enabled("hideCursor"),
             behaviors: Behaviors {
@@ -408,6 +408,15 @@ impl ksni::Tray for Tray {
                 ..Default::default()
             }
             .into(),
+            StandardItem {
+                label: "扔出毛线球".into(),
+                enabled: !self.settings.paused && self.settings.behaviors.fetch,
+                activate: Box::new(|t: &mut Self| {
+                    t.sender.send(Event::TossYarn);
+                }),
+                ..Default::default()
+            }
+            .into(),
             CheckmarkItem {
                 label: "低占用模式（60 帧）".into(),
                 checked: self.settings.low_power,
@@ -472,12 +481,17 @@ impl ksni::Tray for Tray {
                 selected: SCALES
                     .iter()
                     .position(|s| *s == self.settings.scale)
-                    .unwrap_or(1),
+                    .unwrap_or(2),
                 select: Box::new(|t: &mut Self, i| {
                     t.settings.scale = SCALES[i];
                     t.apply("scale", &t.settings.scale.to_string());
                 }),
-                options: vec![radio("小"), radio("中"), radio("大")],
+                options: vec![
+                    radio("小 (55%)"),
+                    radio("偏小 (65%)"),
+                    radio("中 (78%)"),
+                    radio("大 (116%)"),
+                ],
             }
             .into(),
             MenuItem::Separator,
@@ -629,6 +643,11 @@ mod tests {
         );
         let xh = Settings::parse(&update_key(&updated, "coat", "xiaohei"));
         assert!(xh.xiaohei && !xh.orange);
+        assert_eq!(
+            Settings::parse(&update_key(text, "scale", "0.65")).scale,
+            0.65
+        );
+        assert_eq!(Settings::parse("[General]\ncoat=black\n").scale, 0.78);
         assert_eq!(update_key("", "coat", "orange"), "[General]\ncoat=orange\n");
         let options = Settings::parse(&update_key(&updated, "hunt", "false")).behaviors;
         assert!(

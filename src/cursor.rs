@@ -287,14 +287,12 @@ impl Cursor {
         } else {
             (0, 0)
         };
-        let anim_q = if shape == CursorShape::Wait {
-            ((self.time * 30.) as u16) % 120
-        } else if shape == CursorShape::Pointer {
-            ((self.time * 20.) as u16) % 120
+        let anim_q = if matches!(shape, CursorShape::Wait | CursorShape::Pointer) {
+            ((self.time * 60.) as u16) % 240
         } else if stalking && shape == CursorShape::Default {
-            ((self.time * 24.) as u16) % 64
+            ((self.time * 48.) as u16) % 128
         } else if affectionate && shape == CursorShape::Default {
-            ((self.time * 16.) as u16) % 64
+            ((self.time * 32.) as u16) % 128
         } else {
             0
         };
@@ -349,17 +347,25 @@ impl Cursor {
                 self.click_pulse,
                 self.time,
             ),
-            CursorShape::ResizeEW => draw_resize(&mut self.pixmap, tf, 0.),
-            CursorShape::ResizeNS => draw_resize(&mut self.pixmap, tf, PI * 0.5),
-            CursorShape::ResizeNWSE => draw_resize(&mut self.pixmap, tf, FRAC_PI_4),
-            CursorShape::ResizeNESW => draw_resize(&mut self.pixmap, tf, -FRAC_PI_4),
-            CursorShape::Move => draw_move(&mut self.pixmap, tf),
+            CursorShape::ResizeEW => draw_resize(&mut self.pixmap, tf, 0., self.pressed, self.xiaohei),
+            CursorShape::ResizeNS => {
+                draw_resize(&mut self.pixmap, tf, PI * 0.5, self.pressed, self.xiaohei)
+            }
+            CursorShape::ResizeNWSE => {
+                draw_resize(&mut self.pixmap, tf, FRAC_PI_4, self.pressed, self.xiaohei)
+            }
+            CursorShape::ResizeNESW => {
+                draw_resize(&mut self.pixmap, tf, -FRAC_PI_4, self.pressed, self.xiaohei)
+            }
+            CursorShape::Move => draw_move(&mut self.pixmap, tf, self.pressed, self.xiaohei),
             CursorShape::Wait if self.xiaohei => {
                 draw_wait_heixiu(&mut self.pixmap, tf, self.time);
             }
             CursorShape::Wait => draw_wait(&mut self.pixmap, tf, orange, self.time),
             CursorShape::NotAllowed => draw_not_allowed(&mut self.pixmap, tf, self.click_pulse),
-            CursorShape::Crosshair => draw_crosshair(&mut self.pixmap, tf),
+            CursorShape::Crosshair => {
+                draw_crosshair(&mut self.pixmap, tf, self.pressed, self.click_pulse, self.xiaohei)
+            }
         }
         true
     }
@@ -778,12 +784,28 @@ fn draw_pointer(pixmap: &mut Pixmap, tf: Transform, pressed: bool, click: f32, t
         paint.set_color_rgba8(255, 255, 255, 165);
         pixmap.stroke_path(&path, &paint, &round_stroke(0.95), tf, None);
     }
+    // 点击瞬间翅鞘轻振，两侧浮出一对通透翅光弧。
+    if click > 0.01 {
+        let spread = (click * PI).sin();
+        let wing_a = (spread * 195.).round() as u8;
+        let mut wings = PathBuilder::new();
+        for side in [-1.0_f32, 1.0_f32] {
+            let x0 = cx + side * 4.4;
+            let x1 = cx + side * (5.9 + 2.2 * spread);
+            wings.move_to(x0, by - 2.4);
+            wings.quad_to(x1, by + 0.1, x0 + side * (0.8 + 0.9 * spread), by + 3.2);
+        }
+        if let Some(path) = wings.finish() {
+            paint.set_color_rgba8(255, 255, 255, wing_a);
+            pixmap.stroke_path(&path, &paint, &round_stroke(1.15), tf, None);
+        }
+    }
 }
 
-/// 绘制细长双向缩放箭头，中心配微圆润锚点珠保持贴纸风格统一。
-fn draw_resize(pixmap: &mut Pixmap, tf: Transform, angle: f32) {
+/// 绘制细长双向缩放箭头，中心配微圆润锚点珠保持贴纸风格统一；按住时微扩抓稳，小黑模式加薄荷环。
+fn draw_resize(pixmap: &mut Pixmap, tf: Transform, angle: f32, pressed: bool, xiaohei: bool) {
     let tf = Transform::from_rotate_at(angle.to_degrees(), HOTSPOT, HOTSPOT).post_concat(tf);
-    let span = 8.5;
+    let span = if pressed { 10.0 } else { 8.5 };
     let head = 3.4;
     let mut pb = PathBuilder::new();
     pb.move_to(HOTSPOT - span, HOTSPOT);
@@ -805,6 +827,10 @@ fn draw_resize(pixmap: &mut Pixmap, tf: Transform, angle: f32) {
         paint.set_color_rgba8(255, 255, 255, 255);
         pixmap.fill_path(&halo, &paint, FillRule::Winding, tf, None);
     }
+    if xiaohei && let Some(ring) = PathBuilder::from_circle(HOTSPOT, HOTSPOT, 2.15) {
+        paint.set_color_rgba8(106, 224, 158, 240);
+        pixmap.stroke_path(&ring, &paint, &round_stroke(0.9), tf, None);
+    }
     if let Some(core) = PathBuilder::from_circle(HOTSPOT, HOTSPOT, 1.65) {
         paint.set_color_rgba8(24, 24, 26, 255);
         pixmap.fill_path(&core, &paint, FillRule::Winding, tf, None);
@@ -815,9 +841,10 @@ fn draw_resize(pixmap: &mut Pixmap, tf: Transform, angle: f32) {
     }
 }
 
-/// 绘制四向移动小箭头，中心配紧凑圆润枢纽保持系列一致性。
-fn draw_move(pixmap: &mut Pixmap, tf: Transform) {
-    let span = 8.0;
+/// 绘制四向移动小箭头，中心配紧凑圆润枢纽；按住时箭头微扩并轻压中心珠，小黑模式加薄荷环。
+fn draw_move(pixmap: &mut Pixmap, tf: Transform, pressed: bool, xiaohei: bool) {
+    let span = if pressed { 9.0 } else { 8.0 };
+    let bead_scale = if pressed { 0.86 } else { 1.0 };
     let head = 2.8;
     let mut pb = PathBuilder::new();
     for (dx, dy) in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {
@@ -836,15 +863,19 @@ fn draw_move(pixmap: &mut Pixmap, tf: Transform) {
         anti_alias: true,
         ..Paint::default()
     };
-    if let Some(halo) = PathBuilder::from_circle(HOTSPOT, HOTSPOT, 3.0) {
+    if let Some(halo) = PathBuilder::from_circle(HOTSPOT, HOTSPOT, 3.0 * bead_scale) {
         paint.set_color_rgba8(255, 255, 255, 255);
         pixmap.fill_path(&halo, &paint, FillRule::Winding, tf, None);
     }
-    if let Some(core) = PathBuilder::from_circle(HOTSPOT, HOTSPOT, 1.95) {
+    if xiaohei && let Some(ring) = PathBuilder::from_circle(HOTSPOT, HOTSPOT, 2.4 * bead_scale) {
+        paint.set_color_rgba8(106, 224, 158, 240);
+        pixmap.stroke_path(&ring, &paint, &round_stroke(0.9), tf, None);
+    }
+    if let Some(core) = PathBuilder::from_circle(HOTSPOT, HOTSPOT, 1.95 * bead_scale) {
         paint.set_color_rgba8(24, 24, 26, 255);
         pixmap.fill_path(&core, &paint, FillRule::Winding, tf, None);
     }
-    if let Some(glint) = PathBuilder::from_circle(HOTSPOT - 0.5, HOTSPOT - 0.5, 0.6) {
+    if let Some(glint) = PathBuilder::from_circle(HOTSPOT - 0.5, HOTSPOT - 0.5, 0.6 * bead_scale) {
         paint.set_color_rgba8(255, 255, 255, 195);
         pixmap.fill_path(&glint, &paint, FillRule::Winding, tf, None);
     }
@@ -1018,8 +1049,8 @@ fn draw_not_allowed(pixmap: &mut Pixmap, tf: Transform, click: f32) {
     }
 }
 
-/// 绘制中心留空的细十字准星与外圈极简光学环，不遮挡目标像素。
-fn draw_crosshair(pixmap: &mut Pixmap, tf: Transform) {
+/// 绘制中心留空的细十字准星与外圈极简光学环；点击/按住四臂微收锁定，小黑模式换薄荷环。
+fn draw_crosshair(pixmap: &mut Pixmap, tf: Transform, pressed: bool, click: f32, xiaohei: bool) {
     let mut paint = Paint {
         anti_alias: true,
         ..Paint::default()
@@ -1027,11 +1058,20 @@ fn draw_crosshair(pixmap: &mut Pixmap, tf: Transform) {
     if let Some(ring) = PathBuilder::from_circle(HOTSPOT, HOTSPOT, 4.5) {
         paint.set_color_rgba8(255, 255, 255, 155);
         pixmap.stroke_path(&ring, &paint, &round_stroke(1.8), tf, None);
-        paint.set_color_rgba8(24, 24, 26, 185);
+        if xiaohei {
+            paint.set_color_rgba8(106, 224, 158, 215);
+        } else {
+            paint.set_color_rgba8(24, 24, 26, 185);
+        }
         pixmap.stroke_path(&ring, &paint, &round_stroke(0.85), tf, None);
     }
-    let inner = 2.2;
-    let outer = 7.8;
+    let pull = if pressed {
+        1.1
+    } else {
+        1.1 * (click * PI).sin()
+    };
+    let inner = (2.2 - pull * 0.55).max(1.2);
+    let outer = 7.8 - pull;
     let mut pb = PathBuilder::new();
     pb.move_to(HOTSPOT - outer, HOTSPOT);
     pb.line_to(HOTSPOT - inner, HOTSPOT);
@@ -1257,5 +1297,53 @@ mod tests {
             heixiu_b.as_slice(),
             "xiaohei Wait cursor should animate smoothly over time"
         );
+    }
+
+    #[test]
+    fn resize_move_crosshair_and_pointer_reflect_pressed_xiaohei_and_60hz_wait() {
+        for shape in [
+            CursorShape::ResizeEW,
+            CursorShape::Move,
+            CursorShape::Crosshair,
+        ] {
+            let mut cursor = Cursor::new(1);
+            cursor.set_shape(shape);
+            cursor.update(0., false, false, false);
+            let idle = cursor.pixmap().data().to_vec();
+
+            cursor.set_pressed(true);
+            assert!(cursor.update(0., false, false, false));
+            let down = cursor.pixmap().data().to_vec();
+            assert_ne!(idle, down, "{shape:?} should respond to press state");
+
+            cursor.set_pressed(false);
+            cursor.set_xiaohei(true);
+            assert!(cursor.update(0., false, false, false));
+            let xh = cursor.pixmap().data().to_vec();
+            assert_ne!(idle, xh, "{shape:?} should show xiaohei mint accent");
+        }
+
+        let mut pointer = Cursor::new(1);
+        pointer.set_shape(CursorShape::Pointer);
+        pointer.update(0., false, false, false);
+        let p_idle = pointer.pixmap().data().to_vec();
+        pointer.pulse_click();
+        assert!(pointer.update(0.05, false, false, false));
+        assert_ne!(
+            p_idle.as_slice(),
+            pointer.pixmap().data(),
+            "ladybug pointer click should flutter wings visibly"
+        );
+
+        let mut wait = Cursor::new(1);
+        wait.set_shape(CursorShape::Wait);
+        wait.set_xiaohei(true);
+        wait.update(0., false, false, false);
+        let w0 = wait.pixmap().data().to_vec();
+        assert!(
+            wait.update(1. / 60., false, false, false),
+            "Wait cursor should update at 60Hz"
+        );
+        assert_ne!(w0.as_slice(), wait.pixmap().data());
     }
 }

@@ -100,6 +100,11 @@ fn changed(previous: &Option<Output>, current: &Option<Output>) -> bool {
         if old.id == new.id && (old.volume != new.volume || old.mute != new.mute))
 }
 
+/// 默认输出切换或端口插拔（耳机/音箱切换）时返回 true。
+fn device_changed(previous: &Option<Output>, current: &Option<Output>) -> bool {
+    matches!((previous, current), (Some(old), Some(new)) if old.id != new.id)
+}
+
 /// 静音状态切换时返回新静音布尔值，供飞机耳/竖耳使用。
 fn mute_changed(previous: &Option<Output>, current: &Option<Output>) -> Option<bool> {
     match (previous, current) {
@@ -186,6 +191,14 @@ async fn subscribe(sender: &Sender) -> io::Result<()> {
         }
         if saw_sink {
             let current = snapshot().await?;
+            if device_changed(&previous, &current) {
+                sender.send(Event::AudioDevice);
+                if let (Some(old), Some(new)) = (&previous, &current)
+                    && old.mute != new.mute
+                {
+                    sender.send(Event::Mute(new.mute == "yes"));
+                }
+            }
             if let Some(muted) = mute_changed(&previous, &current) {
                 sender.send(Event::Mute(muted));
             }
@@ -291,5 +304,29 @@ Sink #2
         assert!(has_active_stream(&format!("{paused}{muted}{active}")));
         assert!(is_sink_input_event("Event 'change' on sink-input #42"));
         assert!(!is_sink_input_event("Event 'change' on sink #42"));
+    }
+
+    #[test]
+    fn device_changed_detects_sink_or_port_switch_only() {
+        let list = "Sink #1
+ Name: usb
+ Mute: yes
+ Volume: 10%
+Sink #2
+ Name: audio
+ State: IDLE
+ Mute: no
+ Volume: 60%
+ Active Port: speaker";
+        let initial = output("audio", list);
+        let headphones = output("audio", &list.replace("speaker", "headphones"));
+        let usb = output("usb", list);
+        let louder = output("audio", &list.replace("60%", "80%"));
+        let muted = output("audio", &list.replace("Mute: no", "Mute: yes"));
+        assert!(!device_changed(&None, &initial));
+        assert!(!device_changed(&initial, &louder));
+        assert!(!device_changed(&initial, &muted));
+        assert!(device_changed(&initial, &headphones));
+        assert!(device_changed(&initial, &usb));
     }
 }

@@ -131,6 +131,19 @@ pub enum XiaoheiMood {
 /// `progress` 为 `0..=1` 出场/收回进度，`size` 为体积守恒缩放倍率。
 pub type Heixiu = (f32, f32, f32, f32, f32, bool);
 
+/// 青耳小黑空间传送门视觉参数（远距闪现与追球换位共用）。
+#[derive(Clone, Copy, Debug)]
+pub struct Portal {
+    /// 传送门张开程度，范围 0..=1.1（驱动门体缩放与透明过渡）。
+    pub open: f32,
+    /// 内部空间涡旋旋转相位（弧度）。
+    pub phase: f32,
+    /// true 为起点钻入门，false 为终点钻出门。
+    pub entering: bool,
+    /// 追球换位时的成对副传送门相对偏移（以猫脚底 ORIGIN 为原点、缩放前局部坐标）。
+    pub twin: Option<(f32, f32)>,
+}
+
 #[derive(Clone, Copy)]
 pub struct Pose {
     pub joints: [Point; 43],
@@ -179,6 +192,8 @@ pub struct Pose {
     pub xiaohei_mood: XiaoheiMood,
     /// 青耳小黑空间能力环：Some((progress 0..=1, intensity))。
     pub space_ring: Option<(f32, f32)>,
+    /// 青耳小黑空间传送门（远距闪现与追球换位）。
+    pub portal: Option<Portal>,
     /// 躯干、耳朵、阴影和特效的绘制参数。
     pub shape: [f32; 12],
 }

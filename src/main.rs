@@ -48,6 +48,8 @@ enum Event {
     Volume,
     /// 默认音频输出是否正在播放未静音声音。
     Audio(bool),
+    /// 默认音频输出设备或端口切换（插拔耳机/切外放）。
+    AudioDevice,
     /// 默认音频输出是否处于静音状态。
     Mute(bool),
     /// 键盘按键按下节奏脉冲（不包含任何键码或文本）。
@@ -56,6 +58,8 @@ enum Event {
     Clipboard,
     /// 桌面通知到达事件（不读取通知标题或正文）。
     Notify,
+    /// 从托盘菜单快捷扔出毛线球。
+    TossYarn,
     Shape(CursorShape),
     /// 锁屏状态。尚未确认时为 None，此时不接管系统箭头。
     ScreenLock(Option<bool>),
@@ -102,6 +106,47 @@ impl Sender {
     }
 }
 
+/// 使用独立随机种子生成无符号随机数（避免引入额外随机数依赖）。
+fn rand_u64(salt: u64) -> u64 {
+    use std::hash::{BuildHasher, RandomState};
+    RandomState::new().hash_one(salt)
+}
+
+/// 根据招式槽位与方向符号返回 `(触发距离, 动作, 出拍延迟毫秒)`。
+fn fetch_trick_spec(
+    is_xiaohei: bool,
+    slot: u8,
+    sign: f32,
+) -> (f32, Option<motion::FetchTrick>, u64) {
+    if is_xiaohei {
+        match slot % 11 {
+            0 => (60.0, Some(motion::FetchTrick::Pounce), 185),
+            1 => (66.0, Some(motion::FetchTrick::TailWhip { side: sign }), 215),
+            2 => (64.0, Some(motion::FetchTrick::HeixiuAssist), 350),
+            3 => (56.0, Some(motion::FetchTrick::HeadBoop), 165),
+            4 => (60.0, Some(motion::FetchTrick::CrabFeint { side: sign }), 395),
+            5 => (60.0, Some(motion::FetchTrick::SpinKick { dir: sign }), 220),
+            6 => (58.0, Some(motion::FetchTrick::JuggleTap), 400),
+            7 => (66.0, Some(motion::FetchTrick::HeixiuDoubleTeam), 390),
+            8 => (58.0, Some(motion::FetchTrick::BackHeel { side: sign }), 230),
+            9 => (60.0, Some(motion::FetchTrick::BackflipKick), 235),
+            _ => (58.0, Some(motion::FetchTrick::BunnyKick { side: sign }), 360),
+        }
+    } else {
+        match slot % 9 {
+            0 => (60.0, Some(motion::FetchTrick::Pounce), 185),
+            1 => (56.0, Some(motion::FetchTrick::HeadBoop), 165),
+            2 => (60.0, Some(motion::FetchTrick::CrabFeint { side: sign }), 395),
+            3 => (60.0, Some(motion::FetchTrick::SpinKick { dir: sign }), 220),
+            4 => (58.0, Some(motion::FetchTrick::JuggleTap), 400),
+            5 => (58.0, Some(motion::FetchTrick::BackHeel { side: sign }), 230),
+            6 => (54.0, None, 130),
+            7 => (60.0, Some(motion::FetchTrick::BackflipKick), 235),
+            _ => (58.0, Some(motion::FetchTrick::BunnyKick { side: sign }), 360),
+        }
+    }
+}
+
 /// 松手后主动追球的状态，无时间/次数上限，直到把球踢回鼠标身边才结束。
 struct Fetch {
     /// 最近一次发起（或迎球回踢）的单调时刻，用于松手后 220ms 宽限期判定。
@@ -112,8 +157,12 @@ struct Fetch {
     pending_bat: Option<(Instant, [f64; 2], f64)>,
     /// 垫球或嘿咻轻推期间待触发的中间微震颤。
     pending_taps: [Option<(Instant, f32, [f64; 2])>; 2],
-    /// 迎球回踢反应交替开关（原地小蹦 / 转头紧盯飞球）。
-    rally_alt: bool,
+    /// 洗牌袋：确保每轮不重样地随机抽完所有招式，跨轮边界不连出同一招。
+    trick_bag: Vec<u8>,
+    bag_xiaohei: bool,
+    last_trick_slot: Option<u8>,
+    #[cfg(test)]
+    forced_sign: Option<f32>,
     /// 本次追球已经完成的拍球次数（不设上限）。
     bats: u32,
     /// 下一次允许起爪拍球的最早时刻。
@@ -122,6 +171,63 @@ struct Fetch {
     finish_at: Option<Instant>,
     /// 上一次鼠标主动迎球回传的时刻（用于人猫连拍接力防抖）。
     last_nudge: Option<Instant>,
+    /// 下一次允许嘿咻把死角慢球顶回场中的最早时刻。
+    rescue_until: Instant,
+    #[cfg(test)]
+    rescue_force: bool,
+}
+
+impl Fetch {
+    /// 按需重洗招式袋（皮肤切换或袋空时执行），并避免新袋首招与上一招撞车。
+    fn ensure_bag(&mut self, is_xiaohei: bool) {
+        if !self.trick_bag.is_empty() && self.bag_xiaohei == is_xiaohei {
+            return;
+        }
+        let period: u8 = if is_xiaohei { 11 } else { 9 };
+        let mut bag: Vec<u8> = (0..period).collect();
+        for i in (1..bag.len()).rev() {
+            let j = (rand_u64(i as u64 + 101) as usize) % (i + 1);
+            bag.swap(i, j);
+        }
+        if let Some(last) = self.last_trick_slot
+            && bag.len() > 1
+            && bag.last().copied() == Some(last)
+        {
+            let swap_idx = (rand_u64(211) as usize) % (bag.len() - 1);
+            let tail = bag.len() - 1;
+            bag.swap(tail, swap_idx);
+        }
+        self.bag_xiaohei = is_xiaohei;
+        self.trick_bag = bag;
+    }
+
+    /// 偷看下一招槽位，保证判定距离与实际出招一致。
+    fn peek_slot(&mut self, is_xiaohei: bool) -> u8 {
+        self.ensure_bag(is_xiaohei);
+        *self.trick_bag.last().unwrap()
+    }
+
+    /// 弹出本招槽位并生成随机方向符号（±1）。
+    fn pop_slot(&mut self, is_xiaohei: bool) -> (u8, f32) {
+        self.ensure_bag(is_xiaohei);
+        let slot = self.trick_bag.pop().unwrap();
+        self.last_trick_slot = Some(slot);
+        #[cfg(test)]
+        let sign = self.forced_sign.unwrap_or_else(|| {
+            if rand_u64(slot as u64 + 307).is_multiple_of(2) {
+                1.0
+            } else {
+                -1.0
+            }
+        });
+        #[cfg(not(test))]
+        let sign = if rand_u64(slot as u64 + 307).is_multiple_of(2) {
+            1.0
+        } else {
+            -1.0
+        };
+        (slot, sign)
+    }
 }
 
 struct Scene {
@@ -146,6 +252,8 @@ struct Scene {
     yarn: Option<Yarn>,
     /// 追逐松手后毛线球的状态，独立于拖拽。
     fetch: Option<Fetch>,
+    /// 上一次中键点击时刻，用于双击中键快捷抛球。
+    last_middle: Option<Instant>,
     /// 手势采样与追赶积分共用的单调时钟起点。
     start: Instant,
     last: Instant,
@@ -190,6 +298,7 @@ impl Scene {
             yarn_last_carry: now,
             yarn: None,
             fetch: None,
+            last_middle: None,
             start: now,
             last: now,
             next: now,
@@ -298,7 +407,7 @@ impl Scene {
             fetch.started = now;
             fetch.last_bat = Some(now);
             fetch.cooldown_until = now + Duration::from_millis(380);
-            do_meow = fetch.bats % 3 == 2;
+            do_meow = rand_u64(fetch.bats as u64 + 17) % 100 < 35;
         }
         if do_meow {
             self.cat.meow();
@@ -332,7 +441,7 @@ impl Scene {
             now.saturating_duration_since(self.start).as_secs_f64(),
         );
 
-        // 3. 中距见球滚慢时偶发压身小伏击；追到球边后按 9/10 式花式轮换回踢，直到送回鼠标身边。
+        // 3. 中距见球滚慢时偶发压身小伏击；青耳小黑遇死角慢球派嘿咻顶回场中；追到球边花式回踢。
         let ball_speed = self.yarn.as_ref().unwrap().speed();
         let fetch = self.fetch.as_ref().unwrap();
         if fetch.pending_bat.is_some()
@@ -348,51 +457,61 @@ impl Scene {
             by as f32 / (scale as f32 * rig::SIN),
         );
         let dist = (bg.0 - body.0).hypot(bg.1 - body.1);
+        let w = self.screen.width as f64;
+        let h = self.screen.height as f64;
+        let bats = fetch.bats;
+        let near_x = bx < 75.0 || bx > w - 75.0;
+        let near_y = by < 75.0 || by > h - 75.0;
+        let in_corner = (near_x && near_y) || ((near_x || near_y) && ball_speed < 35.0);
+        if self.cat.is_xiaohei()
+            && in_corner
+            && ball_speed < 60.0
+            && dist > 95.0
+            && now >= fetch.rescue_until
+        {
+            let roll = rand_u64(bats as u64 + 89) % 100 < 45;
+            #[cfg(test)]
+            let trigger = fetch.rescue_force || roll;
+            #[cfg(not(test))]
+            let trigger = roll;
+            if trigger {
+                self.cat.play_fetch_trick(motion::FetchTrick::HeixiuAssist);
+                let (tx, ty) = (w * 0.5 - bx, h * 0.5 - by);
+                let len = tx.hypot(ty).max(1.0);
+                let (vx, vy) = (tx / len * 600.0, ty / len * 600.0);
+                let fetch = self.fetch.as_mut().unwrap();
+                fetch.pending_taps = [
+                    Some((now + Duration::from_millis(120), 0.0, [vx * 0.12, vy * 0.12])),
+                    None,
+                ];
+                fetch.pending_bat = Some((
+                    now + Duration::from_millis(210),
+                    [vx, vy / rig::SIN as f64],
+                    3.2,
+                ));
+                fetch.rescue_until = now + Duration::from_millis(6000);
+                return;
+            }
+            self.fetch.as_mut().unwrap().rescue_until = now + Duration::from_millis(2800);
+        }
         if (95.0..175.0).contains(&dist) && ball_speed < 95.0 {
             self.cat.play_fetch_trick(motion::FetchTrick::Stalk);
         }
-        let bats = fetch.bats;
         let is_xiaohei = self.cat.is_xiaohei();
-        let period = if is_xiaohei { 11 } else { 9 };
-        let cycle = bats / period;
-        let sign = if cycle.is_multiple_of(2) { 1.0 } else { -1.0 };
-        let (trigger_dist, trick, delay_ms) = if is_xiaohei {
-            match bats % 11 {
-                0 => (60.0, Some(motion::FetchTrick::Pounce), 185),
-                1 => (66.0, Some(motion::FetchTrick::TailWhip { side: sign }), 215),
-                2 => (64.0, Some(motion::FetchTrick::HeixiuAssist), 350),
-                3 => (56.0, Some(motion::FetchTrick::HeadBoop), 165),
-                4 => (60.0, Some(motion::FetchTrick::CrabFeint { side: sign }), 395),
-                5 => (60.0, Some(motion::FetchTrick::SpinKick { dir: sign }), 220),
-                6 => (58.0, Some(motion::FetchTrick::JuggleTap), 400),
-                7 => (66.0, Some(motion::FetchTrick::HeixiuDoubleTeam), 390),
-                8 => (58.0, Some(motion::FetchTrick::BackHeel { side: sign }), 230),
-                9 => (60.0, Some(motion::FetchTrick::BackflipKick), 235),
-                _ => (58.0, Some(motion::FetchTrick::BunnyKick { side: sign }), 360),
-            }
-        } else {
-            match bats % 9 {
-                0 => (60.0, Some(motion::FetchTrick::Pounce), 185),
-                1 => (56.0, Some(motion::FetchTrick::HeadBoop), 165),
-                2 => (60.0, Some(motion::FetchTrick::CrabFeint { side: sign }), 395),
-                3 => (60.0, Some(motion::FetchTrick::SpinKick { dir: sign }), 220),
-                4 => (58.0, Some(motion::FetchTrick::JuggleTap), 400),
-                5 => (58.0, Some(motion::FetchTrick::BackHeel { side: sign }), 230),
-                6 => (54.0, None, 130),
-                7 => (60.0, Some(motion::FetchTrick::BackflipKick), 235),
-                _ => (58.0, Some(motion::FetchTrick::BunnyKick { side: sign }), 360),
-            }
-        };
+        let next_slot = self.fetch.as_mut().unwrap().peek_slot(is_xiaohei);
+        let (trigger_dist, _, _) = fetch_trick_spec(is_xiaohei, next_slot, 1.0);
         if dist <= trigger_dist && !self.cat.chase.dashing() {
             if bats >= 1 && ptr_screen_dist <= deliver_radius {
                 let fetch = self.fetch.as_mut().unwrap();
                 fetch.finish_at = Some(now + Duration::from_millis(180));
                 return;
             }
+            let (_, sign) = self.fetch.as_mut().unwrap().pop_slot(is_xiaohei);
+            let (_, trick, delay_ms) = fetch_trick_spec(is_xiaohei, next_slot, sign);
             if let Some(t) = trick {
                 self.cat.play_fetch_trick(t);
             } else {
-                self.cat.press(if cycle.is_multiple_of(2) {
+                self.cat.press(if sign >= 0.0 {
                     Clip::Left
                 } else {
                     Clip::Right
@@ -474,15 +593,17 @@ impl Scene {
                         fetch.last_bat = None;
                         fetch.last_nudge = Some(now);
                         fetch.cooldown_until = now + Duration::from_millis(240);
-                        nudge_trick = Some(if fetch.rally_alt {
-                            motion::FetchTrick::WatchZip {
-                                side: if dx >= 0.0 { 1.0 } else { -1.0 },
-                            }
+                        nudge_trick = Some(if rand_u64(19).is_multiple_of(2) {
+                            let side = if rand_u64(23).is_multiple_of(2) {
+                                1.0
+                            } else {
+                                -1.0
+                            };
+                            motion::FetchTrick::WatchZip { side }
                         } else {
                             motion::FetchTrick::RallyPerk
                         });
-                        fetch.rally_alt = !fetch.rally_alt;
-                        nudge_meow = fetch.bats >= 1;
+                        nudge_meow = fetch.bats >= 1 && rand_u64(29) % 100 < 50;
                     }
                 }
                 if let Some(trick) = nudge_trick {
@@ -651,11 +772,18 @@ impl Scene {
                             last_bat: None,
                             pending_bat: None,
                             pending_taps: [None; 2],
-                            rally_alt: false,
+                            trick_bag: Vec::new(),
+                            bag_xiaohei: self.cat.is_xiaohei(),
+                            last_trick_slot: None,
+                            #[cfg(test)]
+                            forced_sign: None,
                             bats: 0,
                             cooldown_until: now + Duration::from_millis(160),
                             finish_at: None,
                             last_nudge: None,
+                            rescue_until: now + Duration::from_millis(600),
+                            #[cfg(test)]
+                            rescue_force: false,
                         });
                         self.cat.chase_ball(bx as f32, by as f32, sample);
                     }
@@ -669,10 +797,22 @@ impl Scene {
             }
             Event::Middle if !self.held => {
                 self.cursor.pulse_click();
-                if self.fetch.is_none() {
-                    self.cat.press(Clip::Both);
+                if self.fetch.is_none()
+                    && self.cat.behaviors.fetch
+                    && self
+                        .last_middle
+                        .is_some_and(|t| now.saturating_duration_since(t) <= Duration::from_millis(380))
+                {
+                    self.last_middle = None;
+                    self.toss_yarn(scale, now);
+                } else {
+                    self.last_middle = Some(now);
+                    if self.fetch.is_none() {
+                        self.cat.press(Clip::Both);
+                    }
                 }
             }
+            Event::TossYarn => self.toss_yarn(scale, now),
             Event::Wheel(dx, dy) if !self.held => {
                 if self.fetch.is_none() {
                     self.cat.scroll(dx, dy);
@@ -680,6 +820,7 @@ impl Scene {
             }
             Event::Volume if !self.held => self.cat.meow(),
             Event::Audio(playing) => self.cat.set_audio_playing(playing),
+            Event::AudioDevice if !self.held => self.cat.audio_device_changed(),
             Event::Mute(muted) => self.cat.set_muted(muted, false),
             Event::KeyTap if !self.held => self.cat.key_tap(),
             Event::Clipboard if !self.held => self.cat.clipboard_changed(),
@@ -697,6 +838,46 @@ impl Scene {
             _ => {}
         }
         self.next = now;
+    }
+
+    /// 快捷扔出一颗毛线球朝屏中滚动并启动无限追球（供托盘与双击中键复用）。
+    fn toss_yarn(&mut self, scale: f64, now: Instant) {
+        if self.held || !self.cat.behaviors.fetch || self.cat.clip == Clip::Spin {
+            return;
+        }
+        let w = self.screen.width as f64;
+        let h = self.screen.height as f64;
+        let bx = self.pointer.0.clamp(48.0, (w - 48.0).max(48.0));
+        let by = self.pointer.1.clamp(48.0, (h - 48.0).max(48.0));
+        let mut ball = Yarn::new(bx, by, scale, w, h);
+        ball.release(now);
+        let base_ang = (h * 0.5 - by).atan2(w * 0.5 - bx);
+        let jitter = ((rand_u64(41) % 901) as f64 / 1000.0 - 0.45) * 2.0;
+        let speed = 560.0 + (rand_u64(43) % 201) as f64;
+        let ang = base_ang + jitter * 0.5;
+        ball.bat(ang.cos() * speed, ang.sin() * speed / rig::SIN as f64, now, 3.4);
+        let (cx, cy) = ball.center();
+        self.yarn = Some(ball);
+        self.fetch = Some(Fetch {
+            started: now,
+            last_bat: None,
+            pending_bat: None,
+            pending_taps: [None; 2],
+            trick_bag: Vec::new(),
+            bag_xiaohei: self.cat.is_xiaohei(),
+            last_trick_slot: None,
+            #[cfg(test)]
+            forced_sign: None,
+            bats: 0,
+            cooldown_until: now + Duration::from_millis(160),
+            finish_at: None,
+            last_nudge: None,
+            rescue_until: now + Duration::from_millis(600),
+            #[cfg(test)]
+            rescue_force: false,
+        });
+        let sample = now.saturating_duration_since(self.start).as_secs_f64();
+        self.cat.chase_ball(cx as f32, cy as f32, sample);
     }
 
     /// 推进一帧追球、猫咪姿态和毛线球物理，方便无头单元测试直接复用。
@@ -1385,6 +1566,12 @@ mod tests {
             start,
         );
         let release = toss_yarn(&mut scene, start, 12.0);
+        if let Some(fetch) = &mut scene.fetch {
+            // 该用例验证原始 Pounce -> HeadBoop 连拍间距不重叠，避免随机袋洗出其他花式干扰断言。
+            fetch.bag_xiaohei = false;
+            fetch.trick_bag = vec![1, 0];
+            fetch.forced_sign = Some(1.0);
+        }
         assert!(scene.fetch.is_some());
         assert!(!scene.held);
 
@@ -1922,6 +2109,9 @@ mod tests {
             }
             if let Some(fetch) = &mut scene.fetch {
                 fetch.bats = slot as u32;
+                fetch.bag_xiaohei = false;
+                fetch.trick_bag = vec![slot as u8];
+                fetch.forced_sign = Some(1.0);
                 fetch.pending_bat = None;
                 fetch.pending_taps = [None; 2];
                 fetch.finish_at = None;
@@ -1997,6 +2187,9 @@ mod tests {
             }
             if let Some(fetch) = &mut scene.fetch {
                 fetch.bats = slot;
+                fetch.bag_xiaohei = true;
+                fetch.trick_bag = vec![slot as u8];
+                fetch.forced_sign = Some(1.0);
                 fetch.pending_bat = None;
                 fetch.pending_taps = [None; 2];
                 fetch.finish_at = None;
@@ -2043,6 +2236,7 @@ mod tests {
         }
         let mut saw_heixiu_swap = false;
         let mut teleported_near_ball = false;
+        scene.cat.heixiu_swap_force = true;
         for _ in 0..45 {
             now += Duration::from_secs_f64(dt);
             scene.tick(dt, scale, now);
@@ -2093,55 +2287,134 @@ mod tests {
             scene.tick(dt, scale, now);
         }
 
-        // 4. 玩家迎球回踢交替触发 RallyPerk 与 WatchZip，且不取消无限追球。
-        let (cx, cy) = scene.cat.position(scale as f32);
-        let (bx, by) = (cx as f64 + 180.0, cy as f64);
-        scene.yarn = Some(Yarn::new(bx, by, scale, 1400., 900.));
-        if let Some(ball) = &mut scene.yarn {
-            ball.release(now);
-            ball.extend(now, 3.0);
+        // 4. 玩家迎球回踢随机触发 RallyPerk 与 WatchZip，且不取消无限追球。
+        let mut saw_rally = false;
+        let mut saw_watch = false;
+        for _ in 0..40 {
+            let (cx, cy) = scene.cat.position(scale as f32);
+            let (bx, by) = (cx as f64 + 180.0, cy as f64);
+            scene.yarn = Some(Yarn::new(bx, by, scale, 1400., 900.));
+            if let Some(ball) = &mut scene.yarn {
+                ball.release(now);
+                ball.extend(now, 3.0);
+            }
+            if let Some(fetch) = &mut scene.fetch {
+                fetch.pending_bat = None;
+                fetch.pending_taps = [None; 2];
+                fetch.finish_at = None;
+                fetch.last_nudge = None;
+                fetch.cooldown_until = now + Duration::from_secs(2);
+            }
+            for _ in 0..35 {
+                now += Duration::from_secs_f64(dt);
+                scene.tick(dt, scale, now);
+                if !scene.cat.fetch_busy() {
+                    break;
+                }
+            }
+            let (live_bx, live_by) = scene.yarn.as_ref().unwrap().center();
+            scene.pointer = (live_bx + 10.0, live_by);
+            scene.input(Event::Move(scene.pointer.0, scene.pointer.1), scale, now);
+            assert!(scene.fetch.is_some());
+            match scene.cat.active_fetch_trick() {
+                Some(motion::FetchTrick::RallyPerk) => saw_rally = true,
+                Some(motion::FetchTrick::WatchZip { .. }) => saw_watch = true,
+                other => panic!("unexpected kickback reaction: {other:?}"),
+            }
+            if saw_rally && saw_watch {
+                break;
+            }
         }
+        assert!(
+            saw_rally && saw_watch,
+            "player kickbacks should randomly cover both RallyPerk and WatchZip: rally={saw_rally} watch={saw_watch}"
+        );
+
+        // 5. 洗牌袋验证：一轮 11 招全部不重复出现，且跨袋边界不连出同一招。
+        let mut bag_fetch = Fetch {
+            started: now,
+            last_bat: None,
+            pending_bat: None,
+            pending_taps: [None; 2],
+            trick_bag: Vec::new(),
+            bag_xiaohei: true,
+            last_trick_slot: None,
+            forced_sign: None,
+            bats: 0,
+            cooldown_until: now,
+            finish_at: None,
+            last_nudge: None,
+            rescue_until: now + Duration::from_millis(600),
+            rescue_force: false,
+        };
+        let round1: Vec<u8> = (0..11).map(|_| bag_fetch.pop_slot(true).0).collect();
+        let mut sorted = round1.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..11).collect::<Vec<u8>>());
+        let first_round2 = bag_fetch.pop_slot(true).0;
+        assert_ne!(
+            Some(first_round2),
+            round1.last().copied(),
+            "refilled bag must not repeat the last trick back-to-back"
+        );
+    }
+
+    #[test]
+    fn quick_toss_and_heixiu_corner_rescue_work() {
+        let start = Instant::now();
+        let mut now = start;
+        let dt = 1. / 60.;
+        let scale = 0.55;
+        let mut scene = Scene::new(
+            Screen {
+                x: 0,
+                y: 0,
+                width: 1400,
+                height: 900,
+                scale: 1,
+                hz: 60,
+            },
+            (1200., 760.),
+            scale,
+            motion::Behaviors::default(),
+            start,
+        );
+        scene.cat.set_xiaohei(true);
+
+        // 1. 托盘快捷抛球直接创建毛线球并启动追球。
+        scene.input(Event::TossYarn, scale, now);
+        assert!(scene.yarn.is_some() && scene.fetch.is_some() && scene.cat.is_fetching());
+        scene.cancel_fetch(now, false);
+        scene.yarn = None;
+
+        // 2. 双击中键同样快捷抛球。
+        scene.input(Event::Middle, scale, now);
+        assert!(scene.yarn.is_none());
+        now += Duration::from_millis(200);
+        scene.input(Event::Middle, scale, now);
+        assert!(scene.yarn.is_some() && scene.fetch.is_some());
+
+        // 3. 青耳小黑模式下，死角慢球触发嘿咻救球并向场中顶回。
+        let corner_ball = Yarn::new(30.0, 30.0, scale, 1400., 900.);
+        scene.yarn = Some(corner_ball);
         if let Some(fetch) = &mut scene.fetch {
             fetch.pending_bat = None;
             fetch.pending_taps = [None; 2];
             fetch.finish_at = None;
-            fetch.last_nudge = None;
-            fetch.rally_alt = false;
-            fetch.cooldown_until = now + Duration::from_secs(2);
+            fetch.cooldown_until = now;
+            fetch.rescue_until = now;
+            fetch.rescue_force = true;
         }
-        for _ in 0..35 {
-            now += Duration::from_secs_f64(dt);
-            scene.tick(dt, scale, now);
-            if !scene.cat.fetch_busy() {
-                break;
-            }
-        }
-        let (live_bx, live_by) = scene.yarn.as_ref().unwrap().center();
-        scene.pointer = (live_bx + 10.0, live_by);
-        scene.input(Event::Move(scene.pointer.0, scene.pointer.1), scale, now);
-        assert!(scene.fetch.is_some());
+        scene.cat.chase.teleport_to(700.0, 450.0, 30.0, 30.0);
+        scene.cat.end_fetch(now.saturating_duration_since(start).as_secs_f64());
+        scene.cat.chase_ball(30.0, 30.0, now.saturating_duration_since(start).as_secs_f64());
+        scene.tick(dt, scale, now);
         assert_eq!(
             scene.cat.active_fetch_trick(),
-            Some(motion::FetchTrick::RallyPerk),
-            "first player kickback should trigger RallyPerk mini-hop"
+            Some(motion::FetchTrick::HeixiuAssist),
+            "corner stalled ball in xiaohei mode should trigger HeixiuAssist rescue"
         );
-        for _ in 0..30 {
-            now += Duration::from_secs_f64(dt);
-            scene.tick(dt, scale, now);
-            if !scene.cat.fetch_busy() {
-                break;
-            }
-        }
-        let (live_bx, live_by) = scene.yarn.as_ref().unwrap().center();
-        scene.pointer = (live_bx + 10.0, live_by);
-        scene.input(Event::Move(scene.pointer.0, scene.pointer.1), scale, now);
-        assert!(
-            matches!(
-                scene.cat.active_fetch_trick(),
-                Some(motion::FetchTrick::WatchZip { .. })
-            ),
-            "second player kickback should alternate to WatchZip, got {:?}",
-            scene.cat.active_fetch_trick()
-        );
+        let vel = scene.fetch.as_ref().unwrap().pending_bat.unwrap().1;
+        assert!(vel[0] > 100.0 && vel[1] > 100.0, "rescue impulse should aim inward: {vel:?}");
     }
 }

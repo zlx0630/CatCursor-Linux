@@ -1,9 +1,10 @@
 //! 以屏幕空间胶囊体连接骨骼，按像素深度决定四肢、尾巴和头部的遮挡。
-use crate::rig::{COS, Heixiu, PawPrint, PawPrintKind, Point, Pose, Prop, SIN, XiaoheiMood};
-use std::f32::consts::TAU;
+use crate::rig::{COS, Heixiu, PawPrint, PawPrintKind, Point, Portal, Pose, Prop, SIN, XiaoheiMood};
+use std::f32::consts::{PI, TAU};
 use std::sync::LazyLock;
 use tiny_skia::{
-    FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform,
+    BlendMode, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Stroke,
+    Transform,
 };
 
 mod face;
@@ -97,6 +98,7 @@ impl Renderer {
         let n = self.image.width() as usize;
         let dpr = n as f32 / SIDE as f32;
         let margin = r.max(end) + (5. * s).max(4.2 * dpr) + 1.;
+        let outline = (3.1 * s).max(2.35 * dpr);
         let softness = if part == 5 { 0.6 } else { 2.6 } * s;
         let x0 = ((a.0.min(b.0) - margin) as usize).min(n);
         let x1 = ((a.0.max(b.0) + margin).ceil() as usize).min(n);
@@ -120,6 +122,10 @@ impl Renderer {
                 let radius = r + (end - r) * t;
                 let (x, y) = (u - dx * t, v - dy * t);
                 let d2 = x * x + y * y;
+                let max_d = radius + outline + softness + 2.0 * dpr;
+                if d2 > max_d * max_d {
+                    continue;
+                }
                 let d = d2.sqrt() - radius;
                 // 平滑合并相交的轮廓，同时保留深度较近的部位用于上色。
                 let h = (softness - (pixel.distance - d).abs()).max(0.);
@@ -637,6 +643,10 @@ impl Renderer {
                     *c = ((*c as u16 * alpha + 128) >> 8) as u8;
                 }
             }
+        }
+        // 5. 空间传送门在整体淡化之后绘制，保持翡翠辉光清晰包裹淡入淡出的小猫。
+        if let Some(portal) = pose.portal {
+            self.portal(portal, dpr);
         }
         &self.image
     }
@@ -3121,6 +3131,250 @@ impl Renderer {
         }
     }
 
+    /// 绘制青耳小黑空间传送门；追球换位时同步渲染成对副门。
+    /// @param portal 传送门参数
+    /// @param dpr 设备像素比
+    fn portal(&mut self, portal: Portal, dpr: f32) {
+        let cx = ORIGIN.0 as f32 * dpr;
+        let cy = ORIGIN.1 as f32 * dpr;
+        self.draw_portal_at(
+            cx,
+            cy,
+            portal.open,
+            portal.phase,
+            portal.entering,
+            1.0,
+            dpr,
+        );
+        if let Some((tx, ty)) = portal.twin {
+            let n = self.image.width() as f32;
+            let tcx = cx + tx * self.scale;
+            let tcy = cy + ty * self.scale;
+            let margin = 16.0 * dpr;
+            if tcx >= margin && tcx <= n - margin && tcy >= margin && tcy <= n - margin {
+                self.draw_portal_at(
+                    tcx,
+                    tcy,
+                    portal.open,
+                    portal.phase + 1.1,
+                    !portal.entering,
+                    0.72,
+                    dpr,
+                );
+            }
+        }
+    }
+
+    /// 在指定画布坐标处绘制前后双层立体空间传送门。
+    /// @param cx 门心 X 坐标（像素）
+    /// @param cy 门心 Y 坐标（像素）
+    /// @param open 张开比例
+    /// @param phase 涡旋相位（弧度）
+    /// @param entering true 为吸入旋转，false 为涌出旋转
+    /// @param size_mul 尺寸倍率（主门 1.0，副门 0.72）
+    /// @param dpr 设备像素比
+    #[allow(clippy::too_many_arguments)]
+    fn draw_portal_at(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        open: f32,
+        phase: f32,
+        entering: bool,
+        size_mul: f32,
+        dpr: f32,
+    ) {
+        let s = self.scale;
+        let n = self.image.width() as f32;
+        let pad = 2.0 * dpr;
+        let rx = ((27.0 * s).max(16.0 * dpr)) * open * size_mul;
+        let ry = (rx * 0.44).max(4.0 * dpr * open);
+        if open <= 0.02 || rx < 1.5 * dpr {
+            return;
+        }
+        let alpha = (open * 1.45).clamp(0., 1.);
+        let arc_path = |arx: f32, ary: f32, a0: f32, a1: f32| {
+            let mut pb = PathBuilder::new();
+            const SEG: usize = 16;
+            for k in 0..=SEG {
+                let t = k as f32 / SEG as f32;
+                let a = a0 + (a1 - a0) * t;
+                let px = (cx + arx * a.cos()).clamp(pad, (n - pad).max(pad));
+                let py = (cy + ary * a.sin()).clamp(pad, (n - pad).max(pad));
+                if k == 0 {
+                    pb.move_to(px, py);
+                } else {
+                    pb.line_to(px, py);
+                }
+            }
+            pb.finish()
+        };
+        let oval_path = |orx: f32, ory: f32| {
+            let x0 = (cx - orx).clamp(pad, (n - pad).max(pad));
+            let y0 = (cy - ory).clamp(pad, (n - pad).max(pad));
+            let w = (orx * 2.0).min((n - pad - x0).max(0.));
+            let h = (ory * 2.0).min((n - pad - y0).max(0.));
+            Rect::from_xywh(x0, y0, w.max(0.5), h.max(0.5)).and_then(PathBuilder::from_oval)
+        };
+
+        // Pass 1：DestinationOver 画在猫身后面，需按「由前到后」逆序叠放。
+        let mut back = Paint {
+            anti_alias: true,
+            blend_mode: BlendMode::DestinationOver,
+            ..Paint::default()
+        };
+        let veil_h = (20.0 * s).max(12.0 * dpr) * open * size_mul;
+        let mut veil = PathBuilder::new();
+        veil.move_to(
+            (cx - rx * 0.86).clamp(pad, (n - pad).max(pad)),
+            cy.clamp(pad, (n - pad).max(pad)),
+        );
+        veil.line_to(
+            (cx - rx * 0.58).clamp(pad, (n - pad).max(pad)),
+            (cy - veil_h).clamp(pad, (n - pad).max(pad)),
+        );
+        veil.line_to(
+            (cx + rx * 0.58).clamp(pad, (n - pad).max(pad)),
+            (cy - veil_h).clamp(pad, (n - pad).max(pad)),
+        );
+        veil.line_to(
+            (cx + rx * 0.86).clamp(pad, (n - pad).max(pad)),
+            cy.clamp(pad, (n - pad).max(pad)),
+        );
+        veil.close();
+        if let Some(vp) = veil.finish() {
+            back.set_color_rgba8(116, 246, 178, (56. * alpha).round() as u8);
+            self.image
+                .fill_path(&vp, &back, FillRule::Winding, Transform::identity(), None);
+        }
+        let dir = if entering { 1.3 } else { -1.3 };
+        let vortex_st = Stroke {
+            width: (1.7 * s).max(1.1 * dpr),
+            line_cap: LineCap::Round,
+            ..Stroke::default()
+        };
+        for i in 0..2 {
+            let base = phase * dir + i as f32 * PI;
+            if let Some(p1) = arc_path(rx * 0.62, ry * 0.62, base, base + 1.65) {
+                back.set_color_rgba8(98, 244, 168, (210. * alpha).round() as u8);
+                self.image
+                    .stroke_path(&p1, &back, &vortex_st, Transform::identity(), None);
+            }
+            let base_in = -phase * dir * 1.35 + i as f32 * PI + 0.7;
+            if let Some(p2) = arc_path(rx * 0.34, ry * 0.34, base_in, base_in + 1.45) {
+                let inner_st = Stroke {
+                    width: (1.25 * s).max(0.85 * dpr),
+                    line_cap: LineCap::Round,
+                    ..Stroke::default()
+                };
+                back.set_color_rgba8(220, 255, 236, (185. * alpha).round() as u8);
+                self.image
+                    .stroke_path(&p2, &back, &inner_st, Transform::identity(), None);
+            }
+        }
+        if let Some(back_arc) = arc_path(rx, ry, PI, TAU) {
+            let core_st = Stroke {
+                width: (1.6 * s).max(1.1 * dpr),
+                line_cap: LineCap::Round,
+                ..Stroke::default()
+            };
+            back.set_color_rgba8(236, 255, 245, (245. * alpha).round() as u8);
+            self.image
+                .stroke_path(&back_arc, &back, &core_st, Transform::identity(), None);
+            let rim_st = Stroke {
+                width: (3.3 * s).max(2.2 * dpr),
+                line_cap: LineCap::Round,
+                ..Stroke::default()
+            };
+            back.set_color_rgba8(64, 236, 148, (235. * alpha).round() as u8);
+            self.image
+                .stroke_path(&back_arc, &back, &rim_st, Transform::identity(), None);
+        }
+        if let Some(void_in) = oval_path(rx * 0.64, ry * 0.64) {
+            back.set_color_rgba8(5, 16, 13, (242. * alpha).round() as u8);
+            self.image
+                .fill_path(&void_in, &back, FillRule::Winding, Transform::identity(), None);
+        }
+        if let Some(void_out) = oval_path(rx * 0.94, ry * 0.94) {
+            back.set_color_rgba8(14, 58, 42, (232. * alpha).round() as u8);
+            self.image
+                .fill_path(&void_out, &back, FillRule::Winding, Transform::identity(), None);
+        }
+        if let Some(halo) = oval_path(rx * 1.24, ry * 1.30) {
+            back.set_color_rgba8(68, 238, 152, (72. * alpha).round() as u8);
+            self.image
+                .fill_path(&halo, &back, FillRule::Winding, Transform::identity(), None);
+        }
+
+        // Pass 2：SourceOver 叠加在猫身下沿之前，形成前后包裹的立体门沿。
+        let mut front = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
+        if let Some(front_arc) = arc_path(rx, ry, 0.0, PI) {
+            let glow_st = Stroke {
+                width: (5.2 * s).max(3.4 * dpr),
+                line_cap: LineCap::Round,
+                ..Stroke::default()
+            };
+            front.set_color_rgba8(68, 238, 152, (115. * alpha).round() as u8);
+            self.image
+                .stroke_path(&front_arc, &front, &glow_st, Transform::identity(), None);
+            let rim_st = Stroke {
+                width: (2.9 * s).max(2.0 * dpr),
+                line_cap: LineCap::Round,
+                ..Stroke::default()
+            };
+            front.set_color_rgba8(74, 242, 156, (240. * alpha).round() as u8);
+            self.image
+                .stroke_path(&front_arc, &front, &rim_st, Transform::identity(), None);
+            let core_st = Stroke {
+                width: (1.4 * s).max(1.0 * dpr),
+                line_cap: LineCap::Round,
+                ..Stroke::default()
+            };
+            front.set_color_rgba8(240, 255, 248, (250. * alpha).round() as u8);
+            self.image
+                .stroke_path(&front_arc, &front, &core_st, Transform::identity(), None);
+        }
+        let streak_st = Stroke {
+            width: (1.25 * s).max(0.85 * dpr),
+            line_cap: LineCap::Round,
+            ..Stroke::default()
+        };
+        for &t in &[-0.55_f32, 0.0, 0.55] {
+            let sx = (cx + rx * t).clamp(pad, (n - pad).max(pad));
+            let lip_y = cy + ry * (1.0 - t * t).max(0.).sqrt();
+            let sh = ((7.5 + 3.0 * (phase * 2.1 + t * 4.0).sin().abs()) * s).max(4.5 * dpr)
+                * open
+                * size_mul;
+            let mut pb = PathBuilder::new();
+            pb.move_to(sx, lip_y.clamp(pad, (n - pad).max(pad)));
+            pb.line_to(sx, (lip_y - sh).clamp(pad, (n - pad).max(pad)));
+            if let Some(sp) = pb.finish() {
+                front.set_color_rgba8(220, 255, 238, (175. * alpha).round() as u8);
+                self.image
+                    .stroke_path(&sp, &front, &streak_st, Transform::identity(), None);
+            }
+        }
+        for i in 0..2 {
+            let ang = phase * 1.6 + i as f32 * PI;
+            let sx = (cx + rx * 1.02 * ang.cos()).clamp(pad, (n - pad).max(pad));
+            let sy = (cy + ry * 1.02 * ang.sin()).clamp(pad, (n - pad).max(pad));
+            let sr = (2.1 * s).max(1.3 * dpr) * size_mul;
+            if let Some(sg) = PathBuilder::from_circle(sx, sy, sr * 2.1) {
+                front.set_color_rgba8(116, 248, 178, (110. * alpha).round() as u8);
+                self.image
+                    .fill_path(&sg, &front, FillRule::Winding, Transform::identity(), None);
+            }
+            if let Some(sc) = PathBuilder::from_circle(sx, sy, sr) {
+                front.set_color_rgba8(242, 255, 248, (245. * alpha).round() as u8);
+                self.image
+                    .fill_path(&sc, &front, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+    }
+
     /// 星星和爱心共用固定宽度抗锯齿白边，按传入色值填充并同步淡出。
     fn sticker(
         &mut self,
@@ -3742,5 +3996,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn spatial_portal_renders_vivid_primary_and_twin_when_cat_faded() {
+        let mut r = Renderer::new(2);
+        r.set_xiaohei(true);
+        r.opacity = 0.08;
+        let mut pose = Clip::Idle.frame(0.1).solve().project(0.);
+        pose.portal = Some(Portal {
+            open: 1.0,
+            phase: 0.8,
+            entering: true,
+            twin: Some((55.0, -8.0)),
+        });
+        let img = r.draw(&pose, 0.55, false, 0., (400., 400., 800.));
+        let side = img.width() as usize;
+        let dpr = 2.0_f32;
+        let pri = (ORIGIN.0 as f32 * dpr, ORIGIN.1 as f32 * dpr);
+        let twin = (pri.0 + 55.0 * 0.55 * dpr, pri.1 - 8.0 * 0.55 * dpr);
+        let mut pri_vivid = 0usize;
+        let mut twin_vivid = 0usize;
+        for (i, px) in img.pixels().iter().enumerate() {
+            assert!(
+                px.red() <= px.alpha() && px.green() <= px.alpha() && px.blue() <= px.alpha(),
+                "invalid premultiplied pixel at {i}: {:?}",
+                px
+            );
+            if px.alpha() > 180 {
+                let (x, y) = ((i % side) as f32, (i / side) as f32);
+                if (x - pri.0).hypot(y - pri.1) < 38.0 {
+                    pri_vivid += 1;
+                }
+                if (x - twin.0).hypot(y - twin.1) < 32.0 {
+                    twin_vivid += 1;
+                }
+            }
+        }
+        assert!(
+            pri_vivid > 80 && twin_vivid > 40,
+            "portal should render vividly even when cat faded: pri={pri_vivid} twin={twin_vivid}"
+        );
     }
 }

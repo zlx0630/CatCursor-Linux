@@ -31,7 +31,7 @@ struct Frame {
 };
 
 extern "C" {
-SceneState *lock_cat_new(float x, float y, float scale, uint32_t dpr, bool orange);
+SceneState *lock_cat_new(float x, float y, float scale, uint32_t dpr, bool orange, bool xiaohei);
 bool lock_cat_step(SceneState *, float x, float y, float width, float height, double now, Frame *);
 void lock_cat_free(SceneState *);
 }
@@ -114,7 +114,9 @@ private:
             return;
         }
         m_scale = settings.value(QStringLiteral("scale"), 0.78).toFloat();
-        m_orange = settings.value(QStringLiteral("coat")).toString() == QStringLiteral("orange");
+        const QString coat = settings.value(QStringLiteral("coat")).toString();
+        m_orange = coat == QStringLiteral("orange");
+        m_xiaohei = coat == QStringLiteral("xiaohei");
         m_session = std::make_unique<QObject>();
         auto *mouse = Cursors::self()->mouse();
         const auto refresh = [this] { syncPointer(); };
@@ -176,7 +178,7 @@ private:
         clearScene();
         m_area = area;
         m_dpr = dpr;
-        m_motion.reset(lock_cat_new(m_target.x(), m_target.y(), m_scale, dpr, m_orange));
+        m_motion.reset(lock_cat_new(m_target.x(), m_target.y(), m_scale, dpr, m_orange, m_xiaohei));
         if (!m_motion) {
             return;
         }
@@ -241,6 +243,7 @@ private:
     float m_scale = 0.78f;
     /** 锁屏开始时读取的毛色，桌面默认黑猫。 */
     bool m_orange = false;
+    bool m_xiaohei = false;
     /** 只配对本插件自己的 hideCursor 和 showCursor。 */
     bool m_hidden = false;
 };
