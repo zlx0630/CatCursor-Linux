@@ -110,6 +110,8 @@ pub enum Prop {
     },
     /// 看到小黄瓜炸毛弓背时的抖动炸毛刺与惊吓线条。
     Spook { phase: f32, alpha: f32 },
+    /// 滚轮挖坑挖深后刨出的小宝贝：常规为小鱼骨头，青耳小黑模式为发光薄荷灵珠。
+    Treasure { progress: f32, yaw: f32, orb: bool },
 }
 
 /// 青耳小黑专属 MTJJ 简笔表情态。
@@ -125,8 +127,9 @@ pub enum XiaoheiMood {
     Blush,
 }
 
-/// 青耳小黑专属尾巴分身“嘿咻”参数：`(dx, dy, squash, alpha, behind)`。
-pub type Heixiu = (f32, f32, f32, f32, bool);
+/// 青耳小黑专属尾巴分身“嘿咻”参数：`(dx, dy, squash, progress, size, behind)`。
+/// `progress` 为 `0..=1` 出场/收回进度，`size` 为体积守恒缩放倍率。
+pub type Heixiu = (f32, f32, f32, f32, f32, bool);
 
 #[derive(Clone, Copy)]
 pub struct Pose {

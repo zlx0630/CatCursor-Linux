@@ -70,6 +70,9 @@ pub struct Chase {
     forward: f64,
     /// 摇动时的平滑中心（屏幕像素）和中心权重，零表示正常追踪。
     focus: (f64, f64, f64),
+    /// 追球期间使用平滑速度限制追踪，避免单帧截断跳变与起冲顿挫。
+    smooth_follow: bool,
+    fetch_speed: f64,
 }
 
 /// 使用最短圆弧跨过正负 π 的接缝。
@@ -121,6 +124,23 @@ impl Chase {
             speed: 0.,
             forward: 0.,
             focus: (0., 0., 0.),
+            smooth_follow: false,
+            fetch_speed: 0.,
+        }
+    }
+
+    /// 切换追球专用平滑跟随模式；开启时继承当前速度并清掉旧冲刺，关闭时归零。
+    /// @param enabled 是否启用平滑跟随
+    pub fn set_smooth_follow(&mut self, enabled: bool) {
+        if self.smooth_follow == enabled {
+            return;
+        }
+        self.smooth_follow = enabled;
+        if enabled {
+            self.fetch_speed = self.speed;
+            self.dash = None;
+        } else {
+            self.fetch_speed = 0.;
         }
     }
 
@@ -207,6 +227,7 @@ impl Chase {
         self.face_after = f64::NEG_INFINITY;
         self.frozen = false;
         self.speed = 0.;
+        self.fetch_speed = 0.;
         self.forward = 0.;
         self.movement = (0., 0.);
         self.look = (0., 0.);
@@ -231,7 +252,7 @@ impl Chase {
             time: now.max(prev.time),
         };
         self.facing = None;
-        if (x - prev.x).hypot(y - prev.y) > 150. && now - prev.time > 0.07 {
+        if !self.smooth_follow && (x - prev.x).hypot(y - prev.y) > 150. && now - prev.time > 0.07 {
             let dist = (x / self.scale - self.body.0).hypot(y / (self.scale * SIN) - self.body.1);
             if self.dash.as_ref().is_none_or(|d| d.flick.is_none()) {
                 self.start_dash(dist - REACH, self.speed);
@@ -278,6 +299,32 @@ impl Chase {
     /// 去掉缩放与透视的身体位置。
     pub fn body(&self) -> (f32, f32) {
         (self.body.0 as f32, self.body.1 as f32)
+    }
+
+    /// 空间互换瞬移：同步平移足底原点以保持步态相位连续，并立刻面向目标点。
+    /// @param x 目标屏幕逻辑横坐标
+    /// @param y 目标屏幕逻辑纵坐标
+    /// @param face_x 朝向目标屏幕逻辑横坐标
+    /// @param face_y 朝向目标屏幕逻辑纵坐标
+    pub fn teleport_to(&mut self, x: f32, y: f32, face_x: f32, face_y: f32) {
+        let new_body = (x as f64 / self.scale, y as f64 / (self.scale * SIN));
+        self.origin.0 += new_body.0 - self.body.0;
+        self.origin.1 += new_body.1 - self.body.1;
+        self.body = new_body;
+        self.x = x;
+        self.y = y;
+        self.dash = None;
+        self.retreat = 0.;
+        self.sidestep = 0.;
+        self.facing = None;
+        self.fetch_speed = self.fetch_speed.min(180.);
+        let dx = face_x as f64 / self.scale - self.body.0;
+        let dz = face_y as f64 / (self.scale * SIN) - self.body.1;
+        if dx.hypot(dz) > 1.0 {
+            self.heading = dx.atan2(dz);
+            self.yaw = self.heading as f32;
+            self.angular_speed = 0.;
+        }
     }
 
     /// 跨屏只平移原点，保留追赶速度、朝向和四足支撑相位。
@@ -484,7 +531,9 @@ impl Chase {
         self.resize(scale);
         if std::mem::take(&mut self.frozen) {
             let excess = (target.0 - self.body.0).hypot(target.1 - self.body.1) - REACH;
-            if self.dash.is_none() && excess > 30. {
+            if self.smooth_follow {
+                self.fetch_speed = self.speed;
+            } else if self.dash.is_none() && excess > 30. {
                 self.start_dash(excess, 0.);
             }
         }
@@ -630,7 +679,24 @@ impl Chase {
             flick.velocity = next;
             return;
         }
-        if distance > REACH {
+        if self.smooth_follow {
+            if distance > REACH {
+                let excess = distance - REACH;
+                let desired = (excess * 7.5).min(1450.).min((2. * 4200. * excess).sqrt());
+                let rate = if desired > self.fetch_speed {
+                    4800.
+                } else {
+                    5800.
+                };
+                let delta = desired - self.fetch_speed;
+                self.fetch_speed += delta.clamp(-rate * dt, rate * dt);
+                let step = (self.fetch_speed * dt).min(excess);
+                self.body.0 += dx / distance * step;
+                self.body.1 += dz / distance * step;
+                return;
+            }
+            self.fetch_speed *= (-dt / 0.05).exp();
+        } else if distance > REACH {
             let excess = distance - REACH;
             let remaining = if let Some(dash) = &mut self.dash {
                 dash.limit = dash.limit.max((excess * 1.45).clamp(480., 1500.));
@@ -776,6 +842,65 @@ mod tests {
         assert!(
             (c.x - 1200.).hypot(c.y - 400.) < 45.,
             "cat should smoothly reach target: ({:.1}, {:.1})",
+            c.x,
+            c.y
+        );
+    }
+
+    #[test]
+    fn smooth_follow_has_no_single_frame_teleport_or_stall() {
+        let mut c = Chase::new(500., 400., 0.55);
+        c.set_smooth_follow(true);
+        let dt = 1. / 60.0_f32;
+        let mut t = 0.0_f64;
+
+        // 1. 纵向跳变 90px（小缩放下地面距离很大）：首帧即开始移动，且无单帧硬拉。
+        let start_pos = (c.x, c.y);
+        t += dt as f64;
+        c.moved(500., 490., t);
+        c.advance(dt, t, 2000., 1200., 0.55, false);
+        let first_step = (c.x - start_pos.0).hypot(c.y - start_pos.1);
+        assert!(
+            first_step > 0.05,
+            "smooth follow should move on the first frame without stalling: first_step={first_step:.3}"
+        );
+
+        let mut prev = (c.x, c.y);
+        let mut max_step = first_step;
+        for _ in 0..45 {
+            t += dt as f64;
+            c.advance(dt, t, 2000., 1200., 0.55, false);
+            let step = (c.x - prev.0).hypot(c.y - prev.1);
+            max_step = max_step.max(step);
+            prev = (c.x, c.y);
+        }
+
+        // 2. 对角跳变 260px：同样无单帧顿挫与大跳变，并在合理时间内收敛到目标。
+        let before_diag = (c.x, c.y);
+        t += dt as f64;
+        c.moved(700., 650., t);
+        c.advance(dt, t, 2000., 1200., 0.55, false);
+        let diag_first = (c.x - before_diag.0).hypot(c.y - before_diag.1);
+        assert!(
+            diag_first > 0.05,
+            "smooth follow should move immediately on diagonal jump: diag_first={diag_first:.3}"
+        );
+        max_step = max_step.max(diag_first);
+        prev = (c.x, c.y);
+        for _ in 0..90 {
+            t += dt as f64;
+            c.advance(dt, t, 2000., 1200., 0.55, false);
+            let step = (c.x - prev.0).hypot(c.y - prev.1);
+            max_step = max_step.max(step);
+            prev = (c.x, c.y);
+        }
+        assert!(
+            max_step < 24.0,
+            "smooth follow teleported in one frame: max_step={max_step:.2}"
+        );
+        assert!(
+            (c.x - 700.).hypot(c.y - 650.) < 45.,
+            "smooth follow should converge near target: ({:.1}, {:.1})",
             c.x,
             c.y
         );

@@ -65,6 +65,8 @@ pub struct Yarn {
     lifetime: f64,
     /// 拍击或高速弹墙瞬间的漫画短冲击线状态：(elapsed, duration, angle_rad)。
     impact: Option<(f32, f32, f32)>,
+    /// 最近一次高速撞击屏幕边缘反弹事件，由主循环消费后触发小猫急刹甩尾。
+    wall_bounced: bool,
     /// 是否使用青耳小黑配套薄荷绿配色。
     xiaohei: bool,
     opacity: f64,
@@ -105,6 +107,7 @@ impl Yarn {
             released: None,
             lifetime: LIFETIME,
             impact: None,
+            wall_bounced: false,
             xiaohei: false,
             opacity: 1.0,
             canvas: None,
@@ -147,6 +150,25 @@ impl Yarn {
         self.opacity = 1.0;
     }
 
+    /// 消费一次高速撞墙反弹事件，用于触发小猫急刹甩尾动作。
+    /// @return 自上次消费以来是否发生过高速撞墙反弹
+    pub fn take_wall_bounce(&mut self) -> bool {
+        std::mem::take(&mut self.wall_bounced)
+    }
+
+    /// 垫球/嘿咻轻推瞬间给毛线球叠加短促震颤与轻推速度，不提前把球打飞。
+    /// @param angle 冲击线方向（弧度）
+    /// @param nudge_vx 额外横向轻推速度
+    /// @param nudge_vz 额外纵向轻推速度
+    pub fn pulse_tap(&mut self, angle: f32, nudge_vx: f64, nudge_vz: f64) {
+        self.impact = Some((0., 0.14, angle));
+        self.velocity = [
+            self.velocity[0] * 0.35 + nudge_vx,
+            self.velocity[1] * 0.35 + nudge_vz,
+        ];
+        self.opacity = 1.0;
+    }
+
     /// 取消追球时缩短剩余寿命，使毛线球在最多 0.5 秒内平滑淡出。
     /// @param now 触发淡出的单调时刻
     pub fn fade(&mut self, now: Instant) {
@@ -161,7 +183,7 @@ impl Yarn {
     /// @param lifetime 追球期间保持可见的时长（秒）
     /// @return 是否成功启动追球
     pub fn launch_fetch(&mut self, now: Instant, lifetime: f64) -> bool {
-        if self.drag_speed < 145.0 && self.peak_speed < 185.0 {
+        if self.speed() < 100.0 && self.drag_speed < 110.0 && self.peak_speed < 140.0 {
             return false;
         }
         if self.speed() < 180.0 {
@@ -207,7 +229,7 @@ impl Yarn {
         let (px, py) = (x - self.last_pointer[0], y - self.last_pointer[1]);
         self.last_pointer = [x, y];
         self.drag_speed += (px.hypot(py) / dt.max(0.004) - self.drag_speed) * smoothing;
-        self.peak_speed = (self.peak_speed * (-dt / 0.15).exp()).max(self.drag_speed);
+        self.peak_speed = (self.peak_speed * (-dt / 0.26).exp()).max(self.drag_speed);
         let (gx, gz) = (px, py / SIN);
         let dist = gx.hypot(gz);
         if dist > 0.5 {
@@ -286,6 +308,7 @@ impl Yarn {
                         -std::f32::consts::FRAC_PI_2
                     };
                     self.impact = Some((0., 0.16, angle));
+                    self.wall_bounced = true;
                 }
                 *p = p.clamp(min, max);
                 *v *= -0.72;
@@ -871,6 +894,40 @@ mod tests {
             fast_data.as_slice(),
             mint_img.data(),
             "xiaohei mint yarn palette should differ from gold yarn"
+        );
+    }
+
+    #[test]
+    fn wall_bounce_fires_once_and_pulse_tap_dampens_velocity() {
+        let now = Instant::now();
+        let mut ball = Yarn::new(770.0, 200.0, 0.78, 800.0, 600.0);
+        ball.bat(600.0, 0.0, now, 3.0);
+        let mut bounced = false;
+        for _ in 0..20 {
+            ball.step(1. / 60., now);
+            if ball.take_wall_bounce() {
+                bounced = true;
+                assert!(
+                    !ball.take_wall_bounce(),
+                    "wall bounce flag should clear after being consumed"
+                );
+                break;
+            }
+        }
+        assert!(bounced, "high-speed edge hit should emit wall_bounce");
+
+        ball.bat(500.0, 100.0, now, 3.0);
+        ball.pulse_tap(0.5, 40.0, -10.0);
+        assert!(ball.impact.is_some(), "pulse_tap should trigger short impact");
+        assert!(
+            (ball.velocity[0] - (500.0 * 0.35 + 40.0)).abs() < 1.0,
+            "pulse_tap should dampen and gently nudge vx: {}",
+            ball.velocity[0]
+        );
+        assert!(
+            (ball.velocity[1] - (100.0 * 0.35 - 10.0)).abs() < 1.0,
+            "pulse_tap should dampen and gently nudge vz: {}",
+            ball.velocity[1]
         );
     }
 }

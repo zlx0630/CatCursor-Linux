@@ -1442,6 +1442,154 @@ impl Renderer {
                     self.stroke(&[p0, p1], 0xffd24c, (1.4 * s).max(0.8), false, alpha);
                 }
             }
+            Prop::Treasure { progress, yaw, orb } => {
+                let p = progress.clamp(0., 1.);
+                let alpha = smooth(p, 0., 0.08) * (1. - smooth(p, 0.80, 1.0));
+                if alpha <= 0.02 {
+                    return;
+                }
+                let n = self.image.width() as f32;
+                let (sy, cy_yaw) = yaw.sin_cos();
+                let pop_t = (p / 0.24).clamp(0., 1.);
+                let nudge_t = smooth(p, 0.58, 0.78);
+                let dist = (22. + 22. * pop_t + 14. * nudge_t) * s;
+                let lift = (18. * (std::f32::consts::PI * pop_t).sin()
+                    + 4.5 * (std::f32::consts::PI * nudge_t).sin())
+                    * s;
+                let cx = (ORIGIN.0 as f32 * dpr + sy * dist).clamp(14. * dpr, (n - 14. * dpr).max(14. * dpr));
+                let ground_y = (ORIGIN.1 as f32 * dpr + cy_yaw * SIN * dist + 2. * s)
+                    .clamp(14. * dpr, (n - 10. * dpr).max(14. * dpr));
+                let cy = (ORIGIN.1 as f32 * dpr + cy_yaw * SIN * dist - lift)
+                    .clamp(14. * dpr, (n - 14. * dpr).max(14. * dpr));
+                let mut paint = Paint {
+                    anti_alias: true,
+                    ..Paint::default()
+                };
+                // 地面软投影，起跳与拨动时轻微变小。
+                let sh_rx = ((8.5 * s).max(5.2 * dpr))
+                    * (1. - 0.18 * (std::f32::consts::PI * pop_t).sin());
+                let sh_ry = (sh_rx * 0.42).max(2.0 * dpr);
+                if let Some(sh_rect) =
+                    Rect::from_xywh(cx - sh_rx, ground_y - sh_ry, sh_rx * 2.0, sh_ry * 2.0)
+                    && let Some(sh) = PathBuilder::from_oval(sh_rect)
+                {
+                    paint.set_color_rgba8(0, 0, 0, (48. * alpha).round() as u8);
+                    self.image
+                        .fill_path(&sh, &paint, FillRule::Winding, Transform::identity(), None);
+                }
+                if orb {
+                    // 青耳小黑专属发光薄荷灵珠：外晕 + 贴纸白边 + 翠绿珠体 + 高光。
+                    let r = (6.8 * s).max(4.4 * dpr);
+                    let halo_r = r * (1.48 + 0.10 * (p * TAU * 2.0).sin());
+                    let mut halo = PathBuilder::new();
+                    halo.push_circle(cx, cy, halo_r);
+                    if let Some(hp) = halo.finish() {
+                        paint.set_color_rgba8(126, 240, 176, (85. * alpha).round() as u8);
+                        self.image
+                            .fill_path(&hp, &paint, FillRule::Winding, Transform::identity(), None);
+                    }
+                    let mut rim = PathBuilder::new();
+                    rim.push_circle(cx, cy, r + (1.6 * dpr).max(1.0));
+                    if let Some(rp) = rim.finish() {
+                        paint.set_color_rgba8(246, 246, 243, (240. * alpha).round() as u8);
+                        self.image
+                            .fill_path(&rp, &paint, FillRule::Winding, Transform::identity(), None);
+                    }
+                    let mut core = PathBuilder::new();
+                    core.push_circle(cx, cy, r);
+                    if let Some(cp) = core.finish() {
+                        paint.set_color_rgba8(92, 234, 154, (255. * alpha).round() as u8);
+                        self.image
+                            .fill_path(&cp, &paint, FillRule::Winding, Transform::identity(), None);
+                    }
+                    let mut glint = PathBuilder::new();
+                    glint.push_circle(cx - r * 0.30, cy - r * 0.30, r * 0.42);
+                    if let Some(gp) = glint.finish() {
+                        paint.set_color_rgba8(236, 255, 244, (235. * alpha).round() as u8);
+                        self.image
+                            .fill_path(&gp, &paint, FillRule::Winding, Transform::identity(), None);
+                    }
+                    if p < 0.75 {
+                        let sp = 1. - p / 0.75;
+                        let sr = (4.2 * s).max(2.8 * dpr) * (0.7 + 0.3 * (p * TAU * 3.0).sin());
+                        let sx = (cx + r * 1.15).clamp(4. * dpr, n - 4. * dpr);
+                        let sy_pt = (cy - r * 1.15).clamp(4. * dpr, n - 4. * dpr);
+                        let mut star = PathBuilder::new();
+                        star.move_to(sx, sy_pt - sr);
+                        star.line_to(sx, sy_pt + sr);
+                        star.move_to(sx - sr, sy_pt);
+                        star.line_to(sx + sr, sy_pt);
+                        if let Some(sp_path) = star.finish() {
+                            let st = Stroke {
+                                width: (1.5 * dpr).max(1.0),
+                                line_cap: LineCap::Round,
+                                ..Stroke::default()
+                            };
+                            paint.set_color_rgba8(226, 255, 238, (220. * alpha * sp).round() as u8);
+                            self.image.stroke_path(
+                                &sp_path,
+                                &paint,
+                                &st,
+                                Transform::identity(),
+                                None,
+                            );
+                        }
+                    }
+                } else {
+                    // 常规黑猫/橘猫迷你小鱼骨头：带贴纸白边、脊骨、双肋刺与头尾分叉。
+                    let hl = (10.5 * s).max(6.8 * dpr);
+                    let roll = 0.22 * (1. - pop_t) + 0.35 * nudge_t;
+                    let (rs, rc) = roll.sin_cos();
+                    let pt = |u: f32, v: f32| Point(cx + u * rc - v * rs, cy + u * rs + v * rc, 0.);
+                    let rib = hl * 0.42;
+                    let stroke_w = (4.0 * s).max(2.6 * dpr);
+                    let bone_w = (2.1 * s).max(1.4 * dpr);
+                    let segs = [
+                        [pt(-hl, 0.), pt(hl, 0.)],
+                        [pt(-hl * 0.28, -rib), pt(-hl * 0.28, rib)],
+                        [pt(hl * 0.22, -rib * 0.85), pt(hl * 0.22, rib * 0.85)],
+                        [pt(-hl, 0.), pt(-hl * 0.68, -rib * 0.9)],
+                        [pt(-hl, 0.), pt(-hl * 0.68, rib * 0.9)],
+                        [pt(hl, 0.), pt(hl * 1.24, -rib * 0.72)],
+                        [pt(hl, 0.), pt(hl * 1.24, rib * 0.72)],
+                    ];
+                    for seg in &segs {
+                        self.stroke(seg, WHITE, stroke_w, false, alpha);
+                    }
+                    for seg in &segs {
+                        self.stroke(seg, 0x4a3d33, bone_w + 0.9 * dpr, false, alpha * 0.92);
+                    }
+                    for seg in &segs {
+                        self.stroke(seg, 0xfff6e5, bone_w, false, alpha);
+                    }
+                    if p < 0.75 {
+                        let sp = 1. - p / 0.75;
+                        let sr = (4.0 * s).max(2.6 * dpr) * (0.7 + 0.3 * (p * TAU * 3.0).sin());
+                        let sx = (cx + hl * 0.9).clamp(4. * dpr, n - 4. * dpr);
+                        let sy_pt = (cy - hl * 0.9).clamp(4. * dpr, n - 4. * dpr);
+                        let mut star = PathBuilder::new();
+                        star.move_to(sx, sy_pt - sr);
+                        star.line_to(sx, sy_pt + sr);
+                        star.move_to(sx - sr, sy_pt);
+                        star.line_to(sx + sr, sy_pt);
+                        if let Some(sp_path) = star.finish() {
+                            let st = Stroke {
+                                width: (1.4 * dpr).max(1.0),
+                                line_cap: LineCap::Round,
+                                ..Stroke::default()
+                            };
+                            paint.set_color_rgba8(255, 224, 102, (235. * alpha * sp).round() as u8);
+                            self.image.stroke_path(
+                                &sp_path,
+                                &paint,
+                                &st,
+                                Transform::identity(),
+                                None,
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2834,6 +2982,8 @@ impl Renderer {
     /// 绘制青耳小黑从尾巴尖分裂出的无五官小黑团“嘿咻”。
     /// @param blobs 最多两颗嘿咻：(dx, dy, squash, alpha, behind)
     /// @param behind_pass 为真时仅绘制绕到猫身后的后层嘿咻，为假时绘制前层
+    /// @param blobs 两颗嘿咻状态：`(dx, dy, squash, progress, size, behind)`
+    /// @param behind_pass 是否绘制位于猫身后的层级
     /// @param dpr 设备像素比
     fn heixiu(&mut self, blobs: &[Option<Heixiu>; 2], behind_pass: bool, dpr: f32) {
         let s = self.scale;
@@ -2848,23 +2998,44 @@ impl Renderer {
             line_join: LineJoin::Round,
             ..Stroke::default()
         };
-        for &(dx, dy, squash, alpha, behind) in blobs.iter().flatten() {
-            if alpha <= 0.02 || behind != behind_pass {
+        for &(dx, dy, squash, prog, size, behind) in blobs.iter().flatten() {
+            let p = prog.clamp(0., 1.);
+            if p <= 0.005 || behind != behind_pass {
                 continue;
             }
+            let alpha = (p / 0.12).clamp(0., 1.);
+            let grow = if p >= 0.999 {
+                1.0
+            } else {
+                let b = (p / 0.55).clamp(0., 1.);
+                let e = b * b * (3. - 2. * b);
+                let over = (std::f32::consts::PI * ((p - 0.42) / 0.36).clamp(0., 1.))
+                    .sin()
+                    .max(0.)
+                    * 0.18;
+                (0.22 + 0.78 * e + over).clamp(0.22, 1.20)
+            };
             let cx = (ORIGIN.0 as f32 * dpr + dx * s).clamp(pad, (n - pad).max(pad));
             let cy = (ORIGIN.1 as f32 * dpr + dy * s).clamp(pad, (n - pad).max(pad));
-            let sq = squash.clamp(0.75, 1.3);
-            let rx = (8.4 * s / sq.sqrt()).max(4.6 * dpr);
-            let ry = (6.6 * s * sq.sqrt()).max(3.6 * dpr);
-            // 软投影圆盘。
-            if let Some(sh_rect) = Rect::from_xywh(cx - rx * 0.85, cy + ry * 0.65, rx * 1.7, ry * 0.55)
+            let sq = squash.clamp(0.75, 1.32);
+            let sz = size.clamp(0.75, 1.35);
+            let rx = (8.4 * s * sz / sq.sqrt()).max(4.4 * dpr) * grow;
+            let ry = (6.6 * s * sz * sq.sqrt()).max(3.5 * dpr) * grow;
+
+            // 1. 软投影圆盘随起跳高度自然缩放。
+            let sh_scale = 0.40 + 0.60 * p;
+            let sh_rx = rx * 0.85 * sh_scale;
+            let sh_ry = ry * 0.55 * sh_scale;
+            if let Some(sh_rect) =
+                Rect::from_xywh(cx - sh_rx, cy + ry * 0.65, sh_rx * 2.0, sh_ry)
                 && let Some(sh) = PathBuilder::from_oval(sh_rect)
             {
-                paint.set_color_rgba8(0, 0, 0, (42. * alpha).round() as u8);
+                paint.set_color_rgba8(0, 0, 0, (42. * alpha * sh_scale).round() as u8);
                 self.image
                     .fill_path(&sh, &paint, FillRule::Winding, Transform::identity(), None);
             }
+
+            // 2. MTJJ 极简纯黑软糯圆团 + 干净白边。
             if let Some(rect) = Rect::from_xywh(cx - rx, cy - ry, rx * 2.0, ry * 2.0)
                 && let Some(body) = PathBuilder::from_oval(rect)
             {
@@ -2878,14 +3049,14 @@ impl Renderer {
         }
     }
 
-    /// 绘制青耳小黑薄荷青极简空间能力环（脚下透视椭圆波纹）。
+    /// 绘制青耳小黑起跳瞬间从脚边散开的青白“灵质微尘”（无死板几何圆环）。
     /// @param progress 扩散进度 0..=1
     /// @param intensity 峰值强度
     /// @param dpr 设备像素比
     fn space_ring(&mut self, progress: f32, intensity: f32, dpr: f32) {
         let p = progress.clamp(0., 1.);
         let e = 1. - (1. - p).powi(3);
-        let alpha = (1. - p).powf(1.3) * intensity.clamp(0., 1.);
+        let alpha = (1. - p).powf(1.35) * intensity.clamp(0., 1.);
         if alpha <= 0.02 {
             return;
         }
@@ -2894,44 +3065,59 @@ impl Renderer {
         let pad = 6.0 * dpr;
         let cx = ORIGIN.0 as f32 * dpr;
         let cy = ORIGIN.1 as f32 * dpr;
-        let max_rx = (cx - pad).min(n - pad - cx).max(8.0);
-        let max_ry = (cy - pad).min(n - pad - cy).max(4.0);
-        let rx = ((22. + 48. * e) * s).max(16. * dpr).min(max_rx);
-        let ry = (rx * SIN).min(max_ry);
         let mut paint = Paint {
             anti_alias: true,
             ..Paint::default()
         };
-        if let Some(rect) = Rect::from_xywh(cx - rx, cy - ry, rx * 2.0, ry * 2.0)
-            && let Some(oval) = PathBuilder::from_oval(rect)
-        {
-            paint.set_color_rgba8(246, 246, 243, (alpha * 0.52 * 255.).round() as u8);
-            let outer = Stroke {
-                width: (3.2 * dpr).max(2.0),
-                ..Stroke::default()
-            };
-            self.image
-                .stroke_path(&oval, &paint, &outer, Transform::identity(), None);
-            paint.set_color_rgba8(126, 240, 176, (alpha * 0.92 * 255.).round() as u8);
-            let main_s = Stroke {
-                width: (2.2 * dpr).max(1.5),
-                ..Stroke::default()
-            };
-            self.image
-                .stroke_path(&oval, &paint, &main_s, Transform::identity(), None);
-        }
-        let irx = rx * 0.68;
-        let iry = ry * 0.68;
-        if let Some(rect) = Rect::from_xywh(cx - irx, cy - iry, irx * 2.0, iry * 2.0)
-            && let Some(oval) = PathBuilder::from_oval(rect)
-        {
-            paint.set_color_rgba8(126, 240, 176, (alpha * 0.50 * 255.).round() as u8);
-            let inner = Stroke {
-                width: (1.35 * dpr).max(1.0),
-                ..Stroke::default()
-            };
-            self.image
-                .stroke_path(&oval, &paint, &inner, Transform::identity(), None);
+        // 5 粒错落飘散的青白灵质微尘：(初始横向偏移, 初始纵向偏移, 扩散横向距离, 上浮高度, 半径比例, 相位)
+        const MOTES: [(f32, f32, f32, f32, f32, f32); 5] = [
+            (-18., 2., -16., 18., 1.00, 0.0),
+            (19., -1., 18., 22., 0.92, 1.3),
+            (-8., 5., -9., 26., 0.78, 2.5),
+            (9., 4., 11., 15., 0.85, 3.7),
+            (0., -3., 3., 30., 0.70, 4.9),
+        ];
+        for &(ox, oy, dx, lift, rk, ph) in &MOTES {
+            let sway = (p * TAU * 1.4 + ph).sin() * 2.5 * s * p;
+            let mx = (cx + (ox + dx * e) * s + sway).clamp(pad, (n - pad).max(pad));
+            let my = (cy + (oy - lift * e) * s).clamp(pad, (n - pad).max(pad));
+            let m_alpha = alpha
+                * (0.72 + 0.28 * (p * TAU * 2.0 + ph).sin().abs())
+                * (1. - 0.15 * (1. - rk));
+            let r = (2.35 * s * rk * (1. - 0.25 * p)).max(1.25 * dpr);
+            if let Some(halo) = PathBuilder::from_circle(mx, my, r * 2.15) {
+                paint.set_color_rgba8(136, 240, 184, (m_alpha * 68.).round() as u8);
+                self.image
+                    .fill_path(&halo, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+            if let Some(body) = PathBuilder::from_circle(mx, my, r * 1.15) {
+                paint.set_color_rgba8(164, 248, 202, (m_alpha * 180.).round() as u8);
+                self.image
+                    .fill_path(&body, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+            if let Some(core) = PathBuilder::from_circle(mx, my, (r * 0.58).max(0.75 * dpr)) {
+                paint.set_color_rgba8(240, 255, 246, (m_alpha * 235.).round() as u8);
+                self.image
+                    .fill_path(&core, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+            if rk >= 0.90 {
+                let gl = r * 2.2;
+                let mut star = PathBuilder::new();
+                star.move_to(mx, (my - gl).clamp(pad, (n - pad).max(pad)));
+                star.line_to(mx, (my + gl).clamp(pad, (n - pad).max(pad)));
+                star.move_to((mx - gl).clamp(pad, (n - pad).max(pad)), my);
+                star.line_to((mx + gl).clamp(pad, (n - pad).max(pad)), my);
+                if let Some(sp) = star.finish() {
+                    let st = Stroke {
+                        width: (0.9 * dpr).max(0.7),
+                        line_cap: LineCap::Round,
+                        ..Stroke::default()
+                    };
+                    paint.set_color_rgba8(232, 255, 242, (m_alpha * 130.).round() as u8);
+                    self.image
+                        .stroke_path(&sp, &paint, &st, Transform::identity(), None);
+                }
+            }
         }
     }
 
@@ -3446,8 +3632,8 @@ mod tests {
         let mut xh_frame = frame;
         xh_frame.tail_scale = 1.38;
         let mut xh_pose = xh_frame.solve().project(0.);
-        xh_pose.heixiu[0] = Some((-36., 2., 1.05, 1.0, false));
-        xh_pose.heixiu[1] = Some((38., -4., 0.92, 0.9, true));
+        xh_pose.heixiu[0] = Some((-36., 2., 1.05, 1.0, 0.92, false));
+        xh_pose.heixiu[1] = Some((38., -4., 0.92, 0.9, 0.92, true));
         xh_pose.xiaohei_wings = Some((0.8, 1.0));
         let xh_img = r_xh.draw(&xh_pose, 0.78, false, 0., (400., 400., 800.));
         let xh_base = xh_img.data().to_vec();
@@ -3486,6 +3672,72 @@ mod tests {
                     assert!(
                         (1..255).contains(&x) && (1..255).contains(&y),
                         "{label}: pixel out of safe bounds at ({x}, {y})"
+                    );
+                }
+            }
+        }
+
+        // 验证体积守恒渲染：单只偏大嘿咻（size=1.20）像素面积大于双分身单只（size=0.92）。
+        let mut p_solo = base_pose;
+        p_solo.heixiu[0] = Some((-48., 4., 1.0, 1.0, 1.20, false));
+        let solo_opaque = r_xh
+            .draw(&p_solo, 0.78, false, 0., (400., 400., 800.))
+            .pixels()
+            .iter()
+            .filter(|px| px.alpha() > 200)
+            .count();
+        let mut p_small = base_pose;
+        p_small.heixiu[0] = Some((-48., 4., 1.0, 1.0, 0.92, false));
+        let small_img = r_xh.draw(&p_small, 0.78, false, 0., (400., 400., 800.));
+        let small_opaque = small_img
+            .pixels()
+            .iter()
+            .filter(|px| px.alpha() > 200)
+            .count();
+        assert!(
+            solo_opaque > small_opaque,
+            "volume-conserving solo heixiu should render larger: solo={solo_opaque} small={small_opaque}"
+        );
+        for px in small_img.pixels() {
+            assert!(px.red() <= px.alpha() && px.green() <= px.alpha() && px.blue() <= px.alpha());
+        }
+    }
+
+    #[test]
+    fn treasure_prop_renders_bone_and_orb_inside_canvas() {
+        let base_pose = Clip::Sit.frame(0.2).solve().project(0.);
+        for sc in [0.55_f64, 0.78_f64] {
+            let mut r = Renderer::new(2);
+            let base = r.draw(&base_pose, sc, false, 0., (400., 400., 800.)).data().to_vec();
+            let mut bone_pose = base_pose;
+            bone_pose.prop = Some(Prop::Treasure {
+                progress: 0.45,
+                yaw: 0.5,
+                orb: false,
+            });
+            let bone = r.draw(&bone_pose, sc, false, 0., (400., 400., 800.)).data().to_vec();
+            assert_ne!(base, bone, "bone treasure should render visibly at scale {sc}");
+
+            let mut orb_pose = base_pose;
+            orb_pose.prop = Some(Prop::Treasure {
+                progress: 0.45,
+                yaw: 0.5,
+                orb: true,
+            });
+            let orb_img = r.draw(&orb_pose, sc, false, 0., (400., 400., 800.));
+            assert_ne!(base.as_slice(), orb_img.data(), "orb treasure should render visibly at scale {sc}");
+            assert_ne!(bone.as_slice(), orb_img.data(), "orb and bone should differ visually at scale {sc}");
+            let side = orb_img.width() as usize;
+            for (i, px) in orb_img.pixels().iter().enumerate() {
+                assert!(
+                    px.red() <= px.alpha() && px.green() <= px.alpha() && px.blue() <= px.alpha(),
+                    "invalid premultiplied pixel at {i}"
+                );
+                if px.alpha() > 0 {
+                    let (x, y) = (i % side, i / side);
+                    assert!(
+                        (1..side - 1).contains(&x) && (1..side - 1).contains(&y),
+                        "treasure pixel out of bounds at ({x}, {y})"
                     );
                 }
             }

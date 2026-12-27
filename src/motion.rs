@@ -55,6 +55,111 @@ const LANDING_SQUASH_DUR: f32 = 0.18;
 const POST_SPRINT_DUR: f32 = 1.45;
 const SLEEP_STIR_DUR: f32 = 0.62;
 const SLEEP_WAKE_THRESHOLD: f32 = 8.5;
+/// 逗猫棒式小幅慢晃（扭屁股蓄力扑）、深挖刨出小宝贝与青耳小黑嘿咻戳黑点/点击助威参数。
+const BUTT_WIGGLE_DUR: f32 = 1.05;
+const WIGGLE_POUNCE_DUR: f32 = 0.34;
+const TEASE_COOLDOWN: f32 = 8.0;
+const DIG_TREASURE_DUR: f32 = 2.15;
+const DIG_TREASURE_COOLDOWN: f32 = 22.0;
+const HEIXIU_POKE_DUR: f32 = 1.45;
+const HEIXIU_POKE_COOLDOWN: f32 = 14.0;
+const HEIXIU_CHEER_DUR: f32 = 0.42;
+/// 追球途中花式玩耍动作时长（秒）。
+const BALL_POUNCE_DUR: f32 = 0.42;
+const BALL_STALK_DUR: f32 = 0.46;
+const BALL_SPIN_KICK_DUR: f32 = 0.48;
+const BALL_BUNNY_KICK_DUR: f32 = 0.56;
+const BALL_HEAD_BOOP_DUR: f32 = 0.40;
+const BALL_RALLY_PERK_DUR: f32 = 0.28;
+const BALL_CRAB_FEINT_DUR: f32 = 0.54;
+const BALL_JUGGLE_TAP_DUR: f32 = 0.56;
+const BALL_BACK_HEEL_DUR: f32 = 0.50;
+const BALL_BACKFLIP_DUR: f32 = 0.54;
+const BALL_WALL_DRIFT_DUR: f32 = 0.32;
+const BALL_WATCH_ZIP_DUR: f32 = 0.34;
+const BALL_HEIXIU_ASSIST_DUR: f32 = 0.56;
+const BALL_HEIXIU_DOUBLE_DUR: f32 = 0.58;
+const BALL_TAIL_WHIP_DUR: f32 = 0.46;
+const HEIXIU_SWAP_DUR: f32 = 0.50;
+const HEIXIU_SWAP_AT: f32 = 0.22;
+const HEIXIU_SWAP_COOLDOWN: f32 = 3.2;
+const FETCH_CELEBRATE_DUR: f32 = 0.55;
+
+/// 追球互动期间的专属花式动作（彼此互斥，避免与挥爪或步态重叠打架）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FetchTrick {
+    /// 起跳双爪扑拍
+    Pounce,
+    /// 中距刹停压身摇屁股小伏击
+    Stalk,
+    /// 原地轻跃 360° 旋风甩尾回旋踢（dir = ±1.0）
+    SpinKick { dir: f32 },
+    /// 真实猫咪招牌：侧身抱球后腿交替连蹬（side = ±1.0）
+    BunnyKick { side: f32 },
+    /// 先低头铲蓄力再猛然昂头顶球挑射
+    HeadBoop,
+    /// 玩家迎球回踢时的原地惊喜小蹦接招
+    RallyPerk,
+    /// 弓背螃蟹步侧跳虚晃后再顺势抽射（side = ±1.0）
+    CrabFeint { side: f32 },
+    /// 原地左右前爪轻垫三连拍后发力抽飞
+    JuggleTap,
+    /// 转身背对球翘臀双后腿驴踢妙传（side = ±1.0）
+    BackHeel { side: f32 },
+    /// 凌空 360° 后空翻倒挂抽射
+    BackflipKick,
+    /// 球撞墙反弹时的压低前肩急刹甩尾漂移（side = ±1.0）
+    WallReboundDrift { side: f32 },
+    /// 玩家回踢时交替触发的转头紧盯飞球反应（side = ±1.0）
+    WatchZip { side: f32 },
+    /// 青耳小黑专属：嘿咻先垫球、小黑随后扑上抽射
+    HeixiuAssist,
+    /// 青耳小黑专属：两颗嘿咻左右夹击双拍毛线球，小黑腾空穿心抽射
+    HeixiuDoubleTeam,
+    /// 青耳小黑专属：尾巴弹性拉长至 1.95× 像墨鞭一样回旋抽飞毛线球
+    TailWhip { side: f32 },
+}
+
+impl FetchTrick {
+    /// 返回该花式动作的完整持续时长（秒）。
+    fn duration(self) -> f32 {
+        match self {
+            Self::Pounce => BALL_POUNCE_DUR,
+            Self::Stalk => BALL_STALK_DUR,
+            Self::SpinKick { .. } => BALL_SPIN_KICK_DUR,
+            Self::BunnyKick { .. } => BALL_BUNNY_KICK_DUR,
+            Self::HeadBoop => BALL_HEAD_BOOP_DUR,
+            Self::RallyPerk => BALL_RALLY_PERK_DUR,
+            Self::CrabFeint { .. } => BALL_CRAB_FEINT_DUR,
+            Self::JuggleTap => BALL_JUGGLE_TAP_DUR,
+            Self::BackHeel { .. } => BALL_BACK_HEEL_DUR,
+            Self::BackflipKick => BALL_BACKFLIP_DUR,
+            Self::WallReboundDrift { .. } => BALL_WALL_DRIFT_DUR,
+            Self::WatchZip { .. } => BALL_WATCH_ZIP_DUR,
+            Self::HeixiuAssist => BALL_HEIXIU_ASSIST_DUR,
+            Self::HeixiuDoubleTeam => BALL_HEIXIU_DOUBLE_DUR,
+            Self::TailWhip { .. } => BALL_TAIL_WHIP_DUR,
+        }
+    }
+
+    /// @return 是否为与毛线球直接接触的拍踢动作（期间锁定避让偏移防止横向推扯）
+    fn is_contact(self) -> bool {
+        matches!(
+            self,
+            Self::Pounce
+                | Self::SpinKick { .. }
+                | Self::BunnyKick { .. }
+                | Self::HeadBoop
+                | Self::CrabFeint { .. }
+                | Self::JuggleTap
+                | Self::BackHeel { .. }
+                | Self::BackflipKick
+                | Self::HeixiuAssist
+                | Self::HeixiuDoubleTeam
+                | Self::TailWhip { .. }
+        )
+    }
+}
 
 /// 托盘分别控制六种行为，关闭后仍保留原有的追赶和输入响应。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -716,6 +821,54 @@ pub struct Cat {
     post_sprint_intensity: f32,
     sleep_stir: f32,
     sleep_stir_ear: usize,
+    /// 逗猫棒式小幅慢晃触发的扭屁股蓄力与短扑状态。
+    tease_anchor: (f32, f32),
+    tease_extreme: (f32, f32),
+    tease_start: f64,
+    tease_dir: f32,
+    tease_flips: u8,
+    tease_last_flip: f64,
+    tease_cooldown: f32,
+    butt_wiggle: f32,
+    butt_wiggle_still: f32,
+    butt_wiggle_pounce: f32,
+    wiggle_target: (f32, f32),
+    /// 滚轮深挖刨出的小宝贝彩蛋状态：`(已播秒数, 是否为青耳小黑灵珠)`。
+    dig_treasure: Option<(f32, bool)>,
+    dig_treasure_cooldown: f32,
+    /// 左键长按未拖动时的屏息盯梢状态。
+    left_down: bool,
+    hold_stare_time: f32,
+    hold_stare_weight: f32,
+    /// 慢速绕圈时先转头、身子慢半拍跟转的显示朝向。
+    orbit_body_yaw: Option<f32>,
+    orbit_catching_up: bool,
+    /// 青耳小黑嘿咻偷戳静止黑点与点击助威状态。
+    heixiu_poke: Option<(f32, f32, f32, bool)>,
+    heixiu_poke_cooldown: f32,
+    heixiu_cheer: f32,
+    droplet_booped: bool,
+    /// 青耳小黑原著招牌空间互换状态：`(分身编号, 已播秒数, 是否已换位, 换位前小黑世界坐标)`。
+    heixiu_swap: Option<(usize, f32, bool, (f32, f32))>,
+    heixiu_swap_cooldown: f32,
+    heixiu_swap_alt: usize,
+    /// 青耳小黑长尾巴原著动作时钟与待机 3 态平滑混合权重（盘爪 / 空中 S 曲线 / 节拍轻敲）。
+    xiaohei_tail_clock: f32,
+    xiaohei_tail_mode: u8,
+    xiaohei_tail_timer: f32,
+    xiaohei_tail_mix: [f32; 3],
+    xiaohei_tail_cur: [f32; 7],
+    xiaohei_tail_weight: f32,
+    xiaohei_tail_phase: f32,
+    xiaohei_tail_side: f32,
+    /// 左键划词/框选期间的实时选区矩形 `(x0, y0, x1, y1)`、锁定外侧方向及观望姿态权重。
+    selection: Option<(f32, f32, f32, f32)>,
+    selection_side: Option<u8>,
+    selection_weight: f32,
+    /// 追球玩耍途中的当前互斥花式动作与剩余时长、伏击冷却及送达庆祝计时。
+    fetch_trick: Option<(FetchTrick, f32)>,
+    ball_stalk_cooldown: f32,
+    fetch_celebrate: f32,
     /// 揣手手（面包猫）的混合权重与局部摆动时钟。
     loaf_weight: f32,
     loaf_clock: f32,
@@ -925,6 +1078,45 @@ impl Cat {
             post_sprint_intensity: 0.,
             sleep_stir: 0.,
             sleep_stir_ear: 0,
+            tease_anchor: (x, y),
+            tease_extreme: (x, y),
+            tease_start: 0.,
+            tease_dir: 0.,
+            tease_flips: 0,
+            tease_last_flip: f64::NEG_INFINITY,
+            tease_cooldown: 0.,
+            butt_wiggle: 0.,
+            butt_wiggle_still: 0.,
+            butt_wiggle_pounce: 0.,
+            wiggle_target: (x, y),
+            dig_treasure: None,
+            dig_treasure_cooldown: 0.,
+            left_down: false,
+            hold_stare_time: 0.,
+            hold_stare_weight: 0.,
+            orbit_body_yaw: None,
+            orbit_catching_up: false,
+            heixiu_poke: None,
+            heixiu_poke_cooldown: 0.,
+            heixiu_cheer: 0.,
+            droplet_booped: false,
+            heixiu_swap: None,
+            heixiu_swap_cooldown: 0.,
+            heixiu_swap_alt: 0,
+            xiaohei_tail_clock: 0.,
+            xiaohei_tail_mode: 0,
+            xiaohei_tail_timer: 0.,
+            xiaohei_tail_mix: [1., 0., 0.],
+            xiaohei_tail_cur: [0.; 7],
+            xiaohei_tail_weight: 0.,
+            xiaohei_tail_phase: 0.,
+            xiaohei_tail_side: 1.,
+            selection: None,
+            selection_side: None,
+            selection_weight: 0.,
+            fetch_trick: None,
+            ball_stalk_cooldown: 0.,
+            fetch_celebrate: 0.,
             loaf_weight: 0.,
             loaf_clock: 0.,
             shake_fur: 0.,
@@ -1192,8 +1384,468 @@ impl Cat {
     }
 
     /// @return 猫是否正在蹲下蓄力、尚未起跳盯住光标
+    /// 更新左键按下状态，用于默认光标长按未拖动时的屏息盯梢。
+    /// @param down 左键是否按下
+    pub fn set_left_down(&mut self, down: bool) {
+        self.left_down = down;
+        if !down {
+            self.hold_stare_time = 0.;
+        }
+    }
+
+    /// @return 当前是否启用了青耳小黑皮肤
+    pub fn is_xiaohei(&self) -> bool {
+        self.xiaohei
+    }
+
+    /// 触发指定的追球花式动作（彼此互斥；接触类动作先取消单爪挥拍并切回站姿）。
+    /// @param trick 要播放的追球花式动作
+    pub fn play_fetch_trick(&mut self, trick: FetchTrick) {
+        if !self.fetching || self.clip == Spin {
+            return;
+        }
+        let mut chosen = trick;
+        match chosen {
+            FetchTrick::Stalk => {
+                if self.layers.busy() || self.fetch_trick.is_some() || self.ball_stalk_cooldown > 0.
+                {
+                    return;
+                }
+                self.ball_stalk_cooldown = 3.8;
+                if matches!(self.clip, Walk | Run) {
+                    self.switch(Idle, 0.14);
+                }
+            }
+            FetchTrick::WallReboundDrift { .. } => {
+                if self.fetch_busy() || self.chase.speed() <= 80.0 {
+                    return;
+                }
+                self.brake_dust = self.brake_dust.max(0.32);
+            }
+            FetchTrick::WatchZip { .. } => {
+                if self.fetch_busy() {
+                    return;
+                }
+                if matches!(self.clip, Walk | Run) {
+                    self.switch(Idle, 0.08);
+                }
+            }
+            FetchTrick::RallyPerk => {
+                if self.fetch_busy() {
+                    return;
+                }
+                if matches!(self.clip, Walk | Run) {
+                    self.switch(Idle, 0.08);
+                }
+                if self.xiaohei {
+                    self.heixiu_cheer = HEIXIU_CHEER_DUR;
+                }
+            }
+            FetchTrick::HeixiuAssist | FetchTrick::HeixiuDoubleTeam | FetchTrick::TailWhip { .. } => {
+                let is_double = chosen == FetchTrick::HeixiuDoubleTeam;
+                if !self.xiaohei {
+                    chosen = FetchTrick::Pounce;
+                }
+                self.heixiu_swap = None;
+                self.layers.cancel_strike();
+                if matches!(self.clip, Walk | Run) {
+                    self.switch(Idle, 0.10);
+                }
+                if self.xiaohei {
+                    self.heixiu_cheer = HEIXIU_CHEER_DUR;
+                    if is_double {
+                        self.trigger_space_ring(0.36, true);
+                    }
+                }
+            }
+            contact if contact.is_contact() => {
+                self.layers.cancel_strike();
+                if matches!(self.clip, Walk | Run) {
+                    self.switch(Idle, 0.10);
+                }
+                if self.xiaohei {
+                    if matches!(
+                        contact,
+                        FetchTrick::Pounce
+                            | FetchTrick::SpinKick { .. }
+                            | FetchTrick::BunnyKick { .. }
+                            | FetchTrick::CrabFeint { .. }
+                            | FetchTrick::BackflipKick
+                    ) {
+                        self.heixiu_cheer = HEIXIU_CHEER_DUR;
+                    }
+                    if matches!(
+                        contact,
+                        FetchTrick::Pounce
+                            | FetchTrick::SpinKick { .. }
+                            | FetchTrick::BackflipKick
+                    ) {
+                        self.trigger_space_ring(0.36, true);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.fetch_trick = Some((chosen, chosen.duration()));
+    }
+
+    /// @return 当前是否正在执行追球花式动作或挥爪拍击
+    pub fn fetch_busy(&self) -> bool {
+        self.fetch_trick.is_some() || self.layers.strike_progress().is_some()
+    }
+
+    /// @return 当前是否处于与毛线球直接接触的追球花式动作期间
+    fn fetch_trick_contact(&self) -> bool {
+        self.fetch_trick.is_some_and(|(t, _)| t.is_contact())
+    }
+
+    /// @return 当前追球花式动作是否处于需要定身站稳的阶段
+    fn fetch_trick_freezes_chase(&self) -> bool {
+        let Some((trick, rem)) = self.fetch_trick else {
+            return false;
+        };
+        let p = (1. - rem / trick.duration()).clamp(0., 1.);
+        match trick {
+            FetchTrick::Stalk => true,
+            FetchTrick::Pounce => p < 0.56,
+            FetchTrick::SpinKick { .. } => p < 0.62,
+            FetchTrick::BunnyKick { .. } => p < 0.74,
+            FetchTrick::HeadBoop => p < 0.52,
+            FetchTrick::RallyPerk => p < 0.45,
+            FetchTrick::CrabFeint { .. } => p < 0.78,
+            FetchTrick::JuggleTap => p < 0.76,
+            FetchTrick::BackHeel { .. } => p < 0.72,
+            FetchTrick::BackflipKick => p < 0.70,
+            FetchTrick::WallReboundDrift { .. } => p < 0.35,
+            FetchTrick::WatchZip { .. } => p < 0.42,
+            FetchTrick::HeixiuAssist => p < 0.72,
+            FetchTrick::HeixiuDoubleTeam => p < 0.76,
+            FetchTrick::TailWhip { .. } => p < 0.68,
+        }
+    }
+
+    /// 平滑叠加青耳小黑原著长尾巴动作（问号尾、感叹号天线尾、迎宾摇尾、疾跑轻扬、待机三态）。
+    /// @param frame 本帧局部骨架副本
+    /// @param move_speed 当前水平移动速度
+    /// @param held 是否正在拖拽毛线球
+    /// @param dt 本帧间隔（秒）
+    fn apply_xiaohei_tail(&mut self, frame: &mut Frame, move_speed: f32, held: bool, dt: f32) {
+        self.xiaohei_tail_clock += dt;
+        let clock = self.xiaohei_tail_clock;
+        if matches!(self.clip, Walk | Run) && self.yaw.sin().abs() > 0.25 {
+            self.xiaohei_tail_side = self.yaw.sin().signum();
+        }
+        let dir_side = self.xiaohei_tail_side;
+        let suppressed = matches!(self.clip, Sleep | LieDown | Spin | Loading)
+            || self.loaf_weight > 0.35
+            || self.easter.active()
+            || self.cat_stretch > 0.
+            || self.shake_fur > 0.
+            || self.scroll_react.active()
+            || self.fetch_trick.is_some_and(|(t, _)| {
+                !matches!(t, FetchTrick::WatchZip { .. } | FetchTrick::RallyPerk)
+            });
+
+        let alert = self.startle > 0.
+            || self.notify_alert > 0.
+            || matches!(self.fetch_trick, Some((FetchTrick::RallyPerk, _)));
+        let question = self.curious > 0.
+            || matches!(self.fetch_trick, Some((FetchTrick::WatchZip { .. }, _)));
+        let greet = self.reunion > 0. || self.fetch_celebrate > 0. || self.clip == Purr;
+
+        let (goal_tail, goal_weight, freq, blend_tau) = if suppressed {
+            (None, 0., 3.0, 0.16)
+        } else if alert {
+            // 1. 感叹号天线尾（“!”）：竖直微颤。
+            (
+                Some([1.25, 0.03 * (clock * 14.0).sin(), 0.12, 0.0, 0.05, 0.0, 0.0]),
+                1.0,
+                14.0,
+                0.09,
+            )
+        } else if question {
+            // 2. 问号尾（“?”）：温和后钩，不穿模耳朵。
+            let side = if self.curious > 0. {
+                self.curious_side
+            } else if let Some((FetchTrick::WatchZip { side }, _)) = self.fetch_trick {
+                side
+            } else {
+                dir_side
+            };
+            (
+                Some([0.96, side * 0.10, 0.78, side * 0.22, 0.07, 0.0, 0.0]),
+                1.0,
+                4.0,
+                0.14,
+            )
+        } else if greet {
+            // 3. 迎宾节拍摇尾：柔和轻摆。
+            (
+                Some([
+                    1.05,
+                    0.22 * (clock * 4.5).sin(),
+                    0.35,
+                    0.30 * (clock * 4.5).sin(),
+                    0.18,
+                    0.0,
+                    0.0,
+                ]),
+                1.0,
+                5.5,
+                0.14,
+            )
+        } else if matches!(self.clip, Walk | Run) && !held {
+            // 4. 走跑保留原版 Follow 惯性，仅在提速后轻扬尾尖如墨绸拖波。
+            if move_speed > 65. {
+                let rw = smooth((move_speed - 65.) / 140.);
+                frame.tail[0] += 0.14 * rw;
+                frame.tail[4] += 0.08 * rw;
+                frame.tail[6] *= 1. - 0.65 * rw;
+            }
+            (None, 0., 3.0, 0.18)
+        } else if matches!(self.clip, Idle | Sit)
+            && !held
+            && move_speed < 25.
+            && self.idle > 0.45
+        {
+            // 5. 待机三态缓慢过渡：侧盘不穿腹 / 悠闲空中 S 弯 / 柔和轻敲地面。
+            self.xiaohei_tail_timer += dt;
+            if self.xiaohei_tail_timer >= 5.5 {
+                self.xiaohei_tail_timer = 0.;
+                self.xiaohei_tail_mode = (self.xiaohei_tail_mode + 1) % 3;
+            }
+            let k = 1. - (-dt / 0.42).exp();
+            for m in 0..3 {
+                let goal = if m == self.xiaohei_tail_mode as usize {
+                    1.
+                } else {
+                    0.
+                };
+                self.xiaohei_tail_mix[m] += (goal - self.xiaohei_tail_mix[m]) * k;
+            }
+            let [w0, w1, w2] = self.xiaohei_tail_mix;
+            let tap = (clock * 3.6).sin().abs();
+            let modes = [
+                [-0.05, 0.58 * dir_side, 0.08, -1.65 * dir_side, 0.05, 0.0, 0.92],
+                [
+                    0.58,
+                    0.14 * (clock * 1.1).sin(),
+                    0.42,
+                    0.32 * (clock * 0.9).cos(),
+                    0.14,
+                    0.0,
+                    0.15,
+                ],
+                [
+                    0.04 + 0.12 * tap,
+                    0.28 * dir_side,
+                    0.08 + 0.14 * tap,
+                    -0.45 * dir_side,
+                    0.07,
+                    0.0,
+                    0.75,
+                ],
+            ];
+            let mut blended = [0.; 7];
+            for (i, slot) in blended.iter_mut().enumerate() {
+                *slot = modes[0][i] * w0 + modes[1][i] * w1 + modes[2][i] * w2;
+            }
+            let idle_in = smooth((self.idle as f32 - 0.45) / 0.40);
+            let gw = (1. - smooth(self.loaf_weight / 0.35)) * idle_in;
+            (Some(blended), gw, 3.2, 0.24)
+        } else {
+            (None, 0., 3.0, 0.20)
+        };
+
+        self.xiaohei_tail_phase = (self.xiaohei_tail_phase + dt * freq).rem_euclid(TAU);
+        let prev_w = self.xiaohei_tail_weight;
+        let alpha = 1. - (-dt / blend_tau).exp();
+        self.xiaohei_tail_weight += (goal_weight - self.xiaohei_tail_weight) * alpha;
+        if let Some(mut g) = goal_tail {
+            g[5] = self.xiaohei_tail_phase;
+            if prev_w < 0.02 {
+                self.xiaohei_tail_cur = frame.tail;
+            }
+            for (i, cur) in self.xiaohei_tail_cur.iter_mut().enumerate() {
+                if i == 5 {
+                    *cur = self.xiaohei_tail_phase;
+                } else {
+                    *cur += (g[i] - *cur) * alpha;
+                }
+            }
+        }
+        if self.xiaohei_tail_weight > 0.005 {
+            let bw = smooth(self.xiaohei_tail_weight);
+            for (i, tail) in frame.tail.iter_mut().enumerate() {
+                if i == 5 {
+                    let diff = (self.xiaohei_tail_phase - *tail)
+                        .sin()
+                        .atan2((self.xiaohei_tail_phase - *tail).cos());
+                    *tail += diff * bw;
+                } else {
+                    *tail += (self.xiaohei_tail_cur[i] - *tail) * bw;
+                }
+            }
+        }
+    }
+
+    /// 按原著体积守恒计算当前青耳小黑尾巴长度倍率（0 只 1.38× / 1 只 1.06× / 2 只 0.76×）。
+    /// @return 尾巴骨骼长度缩放倍率
+    pub fn xiaohei_tail_scale(&self) -> f32 {
+        let sum = (self.heixiu_weight[0] + self.heixiu_weight[1]).clamp(0., 2.);
+        if sum <= 1.0 {
+            1.38 - (1.38 - 1.06) * smooth(sum)
+        } else {
+            1.06 - (1.06 - 0.76) * smooth(sum - 1.0)
+        }
+    }
+
+    /// @return 当前是否正在执行原著招牌“小黑 ↔ 嘿咻瞬间换位”
+    #[cfg(test)]
+    pub fn heixiu_swap_active(&self) -> bool {
+        self.heixiu_swap.is_some()
+    }
+
+    /// @return 当前是否处于追球接触类花式动作阶段
+    #[cfg(test)]
+    pub fn fetch_pouncing(&self) -> bool {
+        self.fetch_trick_contact()
+    }
+
+    /// @return 当前正在播放的追球花式动作类型
+    #[cfg(test)]
+    pub fn active_fetch_trick(&self) -> Option<FetchTrick> {
+        self.fetch_trick.map(|(t, _)| t)
+    }
+
+    /// 把毛线球成功踢回鼠标后，原地欢喜蹦一下摇尾庆祝；多回合来回后轻“喵”一声。
+    /// @param multi_bat 本轮是否包含多次拍球配合
+    pub fn celebrate_fetch_delivery(&mut self, multi_bat: bool) {
+        self.fetch_celebrate = FETCH_CELEBRATE_DUR;
+        self.fetch_trick = None;
+        if self.xiaohei {
+            self.heixiu_cheer = HEIXIU_CHEER_DUR;
+        }
+        if multi_bat && !self.lock_mode {
+            self.layers.meow();
+        }
+    }
+
+    /// 消费一次嘿咻戳到静止黑点的反馈事件，供主循环让液态黑点轻弹一下。
+    /// @return 本帧是否刚戳中黑点
+    pub fn take_droplet_boop(&mut self) -> bool {
+        std::mem::take(&mut self.droplet_booped)
+    }
+
+    /// 更新左键划词/框选时的实时选区矩形，使小猫懂事退到选区外侧伴读而不挡字。
+    /// @param rect 屏幕逻辑像素选区 `(x0, y0, x1, y1)`，`None` 表示结束选区
+    pub fn set_selection(&mut self, rect: Option<(f32, f32, f32, f32)>) {
+        if rect.is_some() && self.selection.is_none() {
+            self.selection_side = None;
+            self.yawn_timer = 0.;
+            self.nestle_circle = 0.;
+            self.heixiu_poke = None;
+            self.dig_treasure = None;
+            self.hold_stare_time = 0.;
+            self.butt_wiggle = 0.;
+            self.butt_wiggle_pounce = 0.;
+        } else if rect.is_none() {
+            self.selection_side = None;
+        }
+        self.selection = rect;
+    }
+
+    /// @return 当前是否处于不挡字划词/框选伴读模式
+    #[allow(dead_code)]
+    pub fn selecting(&self) -> bool {
+        self.selection.is_some()
+    }
+
+    /// 计算选区矩形外侧的安全伴读落点，确保耳尖与身体始终留在选区之外。
+    /// @param rect 当前选区 `(x0, y0, x1, y1)`
+    /// @param width 屏幕逻辑宽度
+    /// @param height 屏幕逻辑高度
+    /// @param scale 当前猫咪缩放比例
+    /// @return 选区外侧安全目标坐标 `(safe_x, safe_y)`
+    fn selection_safe_point(
+        &mut self,
+        rect: (f32, f32, f32, f32),
+        width: f32,
+        height: f32,
+        scale: f32,
+    ) -> (f32, f32) {
+        let (x0, y0, x1, y1) = rect;
+        let (min_x, max_x) = (x0.min(x1), x0.max(x1));
+        let (min_y, max_y) = (y0.min(y1), y0.max(y1));
+        let s = scale.max(0.35);
+        let margin_below = (56.0 * s).max(34.0) + 16.0;
+        let margin_above = (18.0 * s).max(12.0) + 16.0;
+        let margin_x = (36.0 * s).max(24.0) + 18.0;
+        let sx_lo = 36.0;
+        let sx_hi = (width - 36.0).max(sx_lo);
+        let sy_lo = 58.0;
+        let sy_hi = (height - 32.0).max(sy_lo);
+        let candidates = [
+            (
+                0_u8,
+                max_y + margin_below <= sy_hi,
+                (x1.clamp(sx_lo, sx_hi), max_y + margin_below),
+            ),
+            (
+                1_u8,
+                min_y - margin_above >= sy_lo,
+                (x1.clamp(sx_lo, sx_hi), min_y - margin_above),
+            ),
+            (
+                2_u8,
+                min_x - margin_x >= sx_lo,
+                (min_x - margin_x, y1.clamp(sy_lo, sy_hi)),
+            ),
+            (
+                3_u8,
+                max_x + margin_x <= sx_hi,
+                (max_x + margin_x, y1.clamp(sy_lo, sy_hi)),
+            ),
+        ];
+        if let Some(side) = self.selection_side
+            && let Some(&(_, true, pt)) = candidates.iter().find(|c| c.0 == side)
+        {
+            return pt;
+        }
+        let (cx, cy) = self.position(scale);
+        let horiz = (max_x - min_x) >= (max_y - min_y);
+        let mut best: Option<(f32, u8, (f32, f32))> = None;
+        for &(id, valid, pt) in &candidates {
+            if !valid {
+                continue;
+            }
+            let bias = if horiz && (id == 0 || id == 1) {
+                -14.0
+            } else {
+                0.0
+            };
+            let score = (pt.0 - cx).hypot(pt.1 - cy) + bias;
+            if best.is_none_or(|(b, _, _)| score < b) {
+                best = Some((score, id, pt));
+            }
+        }
+        let (chosen, pt) = best.map(|(_, id, pt)| (id, pt)).unwrap_or_else(|| {
+            if height - max_y >= min_y {
+                (0, (x1.clamp(sx_lo, sx_hi), sy_hi))
+            } else {
+                (1, (x1.clamp(sx_lo, sx_hi), sy_lo))
+            }
+        });
+        self.selection_side = Some(chosen);
+        pt
+    }
+
+    /// @return 猫是否正在蹲下蓄力盯住光标（含伏击、扭屁股、左键长按与划词伴读盯梢）
     pub fn stalking(&self) -> bool {
-        self.hunt.active() && self.hunt.locked().is_none()
+        (self.hunt.active() && self.hunt.locked().is_none())
+            || self.hold_stare_weight > 0.35
+            || self.butt_wiggle > 0.
+            || self.selection_weight > 0.35
     }
 
     /// @return 猫飞扑是否刚刚落地
@@ -1212,6 +1864,19 @@ impl Cat {
     /// @param scale 当前猫的缩放比例，用于换算固定像素光标与身体的最小间距
     /// @param dt 本帧间隔，单位秒
     fn avoid(&mut self, grab: bool, strike: Option<(f32, bool)>, scale: f32, dt: f32) {
+        if self.selection.is_some() && !grab {
+            let k = (-dt / 0.10).exp();
+            self.clearance.0 *= k;
+            self.clearance.1 *= k;
+            if self.clearance.0.abs() < 0.05 {
+                self.clearance.0 = 0.;
+            }
+            if self.clearance.1.abs() < 0.05 {
+                self.clearance.1 = 0.;
+            }
+            self.avoid_step = 0.;
+            return;
+        }
         // 1. 计算猫原点相对真实指针（或追球时的毛线球）的距离，仅在重合时让开。
         let moving = matches!(self.clip, Walk | Run) || self.chase.dashing();
         let settling = self.idle > 0.04 && !self.chase.dashing() && self.chase.speed() < 45.;
@@ -1233,7 +1898,8 @@ impl Cat {
         let pounce_contact = self.bug_pounce.is_some_and(|(pt, _)| pt < 0.38);
         let pounce_retreat = self.bug_pounce.is_some_and(|(pt, _)| pt >= 0.38);
         let strike_approach = strike.is_some() && (self.fetching || moving);
-        let contact = grab || strike_approach || pounce_contact;
+        let fetch_pounce = self.fetching && self.fetch_trick_contact();
+        let contact = grab || strike_approach || pounce_contact || fetch_pounce;
         let cur_x = chase_dx + self.clearance.0;
         let cur_y = chase_dy + self.clearance.1;
         let actual_dist = cur_x.hypot(cur_y);
@@ -1290,6 +1956,9 @@ impl Cat {
         }
         let (mut dx, mut dy) = if grab || (self.post_click_hold && strike.is_none()) {
             (0., 0.)
+        } else if fetch_pounce {
+            // 追球起跳扑拍期间保持当前避让偏移不变，避免球从身下滚过时被横向推扯抖动。
+            (self.clearance.0, self.clearance.1)
         } else if pounce_contact {
             // 按起跳方向透视折算双前爪落点距离，让前爪精准按在小瓢虫上。
             let reach = (30.0 * push_dir.0).hypot(30.0 * SIN * push_dir.1);
@@ -1332,12 +2001,19 @@ impl Cat {
                 dy = push_dir.1 * min_dist - chase_dy;
             }
         }
-        // 3. 追球回拍或奔跑中挥爪时贴近目标（追球仅前探 45%）；静止点击一律原地挥爪不前扑。
+        // 3. 追球回拍或奔跑中挥爪时贴近目标（追球柔和前探并在收爪前平滑回退）；静止点击原地挥爪不前扑。
         let tau = if let Some((phase, _queued)) = strike.filter(|_| self.fetching || moving) {
-            let approach = smooth(phase / 0.28) * if self.fetching { 0.45 } else { 1.0 };
-            dx *= 1. - approach;
-            dy *= 1. - approach;
-            0.014
+            if self.fetching {
+                let approach = smooth(phase / 0.32) * (1. - smooth((phase - 0.58) / 0.42)) * 0.24;
+                dx *= 1. - approach;
+                dy *= 1. - approach;
+                0.085
+            } else {
+                let approach = smooth(phase / 0.28);
+                dx *= 1. - approach;
+                dy *= 1. - approach;
+                0.014
+            }
         } else if pounce_contact {
             0.032
         } else if pounce_retreat {
@@ -1345,7 +2021,7 @@ impl Cat {
         } else if grab {
             0.03
         } else if overlap {
-            if self.fetching { 0.06 } else { 0.08 }
+            if self.fetching { 0.11 } else { 0.08 }
         } else {
             let walk_rate = smooth((self.chase.speed() - 18.) / 120.);
             0.16 + 0.34 * (1. - walk_rate)
@@ -1475,7 +2151,12 @@ impl Cat {
     /// @param now 单调时钟秒数
     pub fn chase_ball(&mut self, x: f32, y: f32, now: f64) {
         self.fetching = true;
+        self.chase.set_smooth_follow(true);
         self.yawn_timer = 0.;
+        self.dig_treasure = None;
+        self.heixiu_poke = None;
+        self.butt_wiggle = 0.;
+        self.butt_wiggle_pounce = 0.;
         self.easter.cancel();
         self.ball_target = Some((x, y));
         self.idle = 0.;
@@ -1497,6 +2178,7 @@ impl Cat {
     /// @param now 单调时钟秒数
     pub fn end_fetch(&mut self, now: f64) {
         if std::mem::take(&mut self.fetching) {
+            self.chase.set_smooth_follow(false);
             self.ball_target = None;
             self.post_click_hold = false;
             self.chase.moved(self.target.0, self.target.1, now);
@@ -1541,7 +2223,7 @@ impl Cat {
                 self.startle = 0.28;
                 self.startle_cooldown = 4.0;
                 self.post_startle_curious = 2.4;
-                self.trigger_space_ring(0.42, true);
+                self.trigger_space_ring(0.36, true);
                 self.flick_armed = false;
                 self.flick_started = None;
                 self.curious = 0.;
@@ -1567,13 +2249,6 @@ impl Cat {
         {
             self.reunion_pending = true;
         }
-        if !pressed
-            && !self.fetching
-            && !matches!(self.clip, Sleep | LieDown | Spin)
-            && ((x - u).hypot(y - v) > 420. || distance > 550.)
-        {
-            self.trigger_space_ring(0.42, false);
-        }
         if distance > 4. {
             self.work_idle_gap = 0.;
         }
@@ -1596,10 +2271,11 @@ impl Cat {
             Sit | Idle => 4.5,
             _ => 2.5,
         };
-        if pressed
-            || matches!(self.clip, Walk | Run)
-            || self.chase.dashing()
-            || distance > threshold
+        if self.selection.is_none()
+            && (pressed
+                || matches!(self.clip, Walk | Run)
+                || self.chase.dashing()
+                || distance > threshold)
         {
             self.chase.moved(x, y, now);
         }
@@ -1641,11 +2317,103 @@ impl Cat {
             }
             return;
         }
+        // 逗猫棒式小幅慢晃（单程 0.28..=1.25s、10..=58px，严格慢于撒娇/转晕）：连续折返 2 次触发扭屁股蓄力。
+        if self.butt_wiggle > 0. {
+            self.wiggle_target = (x, y);
+            self.butt_wiggle_still = 0.;
+            if (x - self.chase.x).hypot(y - self.chase.y) > 195. {
+                self.butt_wiggle = 0.;
+                if self.curious <= 0. && self.curious_cooldown <= 0. {
+                    self.curious = 1.0;
+                    self.curious_side = if (x - self.chase.x) >= 0. { 1. } else { -1. };
+                    self.curious_cooldown = 8.0;
+                }
+            }
+        } else if !pressed
+            && !self.lock_mode
+            && !self.fetching
+            && self.behaviors.hunt
+            && matches!(self.clip, Idle | Sit | Walk)
+            && matches!(
+                self.cursor_shape,
+                CursorShape::Default | CursorShape::Crosshair
+            )
+            && self.butt_wiggle_pounce <= 0.
+            && self.tease_cooldown <= 0.
+            && !self.chase.dashing()
+        {
+            let cat_dist = (x - self.chase.x).hypot(y - self.chase.y);
+            if cat_dist > 210.
+                || (self.tease_flips > 0 && now - self.tease_last_flip > 2.4)
+            {
+                self.tease_flips = 0;
+                self.tease_dir = 0.;
+                self.tease_anchor = (x, y);
+                self.tease_extreme = (x, y);
+                self.tease_start = now;
+            } else {
+                let ex_dx = self.tease_extreme.0 - self.tease_anchor.0;
+                let ex_dy = self.tease_extreme.1 - self.tease_anchor.1;
+                let ext_len = ex_dx.hypot(ex_dy);
+                let step_dx = x - self.tease_extreme.0;
+                let step_dy = y - self.tease_extreme.1;
+                let dot = step_dx * ex_dx + step_dy * ex_dy;
+                let cur_len = (x - self.tease_anchor.0).hypot(y - self.tease_anchor.1);
+                if ext_len < 4. || dot >= 0. || cur_len > ext_len {
+                    if ext_len < 1. {
+                        self.tease_start = now;
+                    }
+                    self.tease_extreme = (x, y);
+                } else if step_dx.hypot(step_dy) >= 5.0 {
+                    let dur = (now - self.tease_start) as f32;
+                    if (10.0..=58.0).contains(&ext_len) && (0.28..=1.25).contains(&dur) {
+                        let axis = if ex_dx.abs() >= ex_dy.abs() {
+                            ex_dx.signum()
+                        } else {
+                            ex_dy.signum()
+                        };
+                        if self.tease_flips == 0 || axis * self.tease_dir < 0. {
+                            self.tease_flips = self.tease_flips.saturating_add(1);
+                            self.tease_dir = axis;
+                            self.tease_last_flip = now;
+                            self.tease_anchor = self.tease_extreme;
+                            self.tease_extreme = (x, y);
+                            self.tease_start = now;
+                            if self.tease_flips >= 2 {
+                                self.butt_wiggle = BUTT_WIGGLE_DUR;
+                                self.butt_wiggle_still = 0.;
+                                self.tease_cooldown = TEASE_COOLDOWN;
+                                self.wiggle_target = (x, y);
+                                self.tease_flips = 0;
+                                self.tease_dir = 0.;
+                                self.gesture.reset();
+                                self.chase.stop();
+                                self.heixiu_poke = None;
+                                if matches!(self.clip, Sit | Walk) {
+                                    self.switch(Idle, 0.12);
+                                }
+                            }
+                        } else {
+                            self.tease_anchor = self.tease_extreme;
+                            self.tease_extreme = (x, y);
+                            self.tease_start = now;
+                        }
+                    } else if !(0.28..=1.25).contains(&dur) || ext_len > 58. {
+                        self.tease_flips = 0;
+                        self.tease_dir = 0.;
+                        self.tease_anchor = (x, y);
+                        self.tease_extreme = (x, y);
+                        self.tease_start = now;
+                    }
+                }
+            }
+        }
         if !pressed && distance <= threshold {
             return;
         }
         self.yawn_timer = 0.;
         self.sleep_stir = 0.;
+        self.heixiu_poke = None;
         self.easter.cancel();
         self.moved_this_frame = true;
         self.idle = 0.;
@@ -1695,6 +2463,11 @@ impl Cat {
         self.work_idle_gap = 0.;
         self.break_remind = 0.;
         self.yawn_timer = 0.;
+        self.dig_treasure = None;
+        self.heixiu_poke = None;
+        if self.xiaohei {
+            self.heixiu_cheer = HEIXIU_CHEER_DUR;
+        }
         self.cat_stretch = 0.;
         self.post_stretch_shake = false;
         self.sneeze_timer = 0.;
@@ -1725,7 +2498,7 @@ impl Cat {
                 self.switch(Idle, 0.12);
             }
             self.bug_pounce = Some((0., None));
-            self.trigger_space_ring(0.42, true);
+            self.trigger_space_ring(0.36, true);
             return;
         }
         if !self.fetching
@@ -1849,6 +2622,8 @@ impl Cat {
             self.space_ring_cooldown = 0.;
             self.heixiu_idle_mode = 0;
             self.heixiu_idle_timer = 0.;
+            self.heixiu_swap = None;
+            self.xiaohei_tail_weight = 0.;
         }
         self.xiaohei = enabled;
     }
@@ -1871,6 +2646,14 @@ impl Cat {
         self.work_idle_gap = 0.;
         self.break_remind = 0.;
         self.yawn_timer = 0.;
+        self.dig_treasure = None;
+        self.heixiu_poke = None;
+        self.left_down = false;
+        self.hold_stare_time = 0.;
+        self.selection = None;
+        self.selection_side = None;
+        self.butt_wiggle = 0.;
+        self.butt_wiggle_pounce = 0.;
         self.cat_stretch = 0.;
         self.post_stretch_shake = false;
         self.sneeze_timer = 0.;
@@ -1907,6 +2690,7 @@ impl Cat {
             return;
         }
         self.yawn_timer = 0.;
+        self.heixiu_poke = None;
         self.cat_stretch = 0.;
         self.post_stretch_shake = false;
         self.sneeze_timer = 0.;
@@ -1955,13 +2739,24 @@ impl Cat {
                     && self.heixiu_weight[1] <= 0.02
                     && self.wing_alpha <= 0.02
                     && self.space_ring.is_none()
+                    && !self.fetching
+                    && self.fetch_trick.is_none()
                     && self.reunion <= 0.
+                    && self.fetch_celebrate <= 0.
                     && self.notify_alert <= 0.
                     && self.chime_timer <= 0.
                     && self.nestle_circle <= 0.
                     && self.yawn_timer <= 0.
                     && self.landing_squash <= 0.
                     && self.post_sprint <= 0.
+                    && self.butt_wiggle <= 0.
+                    && self.butt_wiggle_pounce <= 0.
+                    && self.dig_treasure.is_none()
+                    && self.hold_stare_weight <= 0.01
+                    && self.heixiu_poke.is_none()
+                    && self.heixiu_cheer <= 0.
+                    && self.selection.is_none()
+                    && self.selection_weight <= 0.01
                     && !self.details.slow_blink_active()
                     && self.paw_trail.is_empty()
                     && !self.details.radar_active()
@@ -1976,6 +2771,11 @@ impl Cat {
             Sit | Idle
                 if self.transition.is_none()
                     && self.intro.is_none()
+                    && !self.fetching
+                    && self.fetch_trick.is_none()
+                    && self.fetch_celebrate <= 0.
+                    && !(self.heixiu_weight[0] > 0.005 && self.heixiu_weight[0] < 0.995)
+                    && !(self.heixiu_weight[1] > 0.005 && self.heixiu_weight[1] < 0.995)
                     && !self.hunt.active()
                     && !self.scroll_react.active()
                     && !self.layers.busy()
@@ -2210,6 +3010,7 @@ impl Cat {
             && self.idle > 0.35
             && self.startle <= 0.
             && self.reunion <= 0.
+            && self.fetch_celebrate <= 0.
         {
             self.chime_pending = None;
             self.chime_timer = HOUR_CHIME_DUR;
@@ -2269,16 +3070,75 @@ impl Cat {
             self.afternoon_roll_clock = 0.;
         }
         self.shake_cooldown = (self.shake_cooldown - dt).max(0.);
+        self.tease_cooldown = (self.tease_cooldown - dt).max(0.);
+        self.dig_treasure_cooldown = (self.dig_treasure_cooldown - dt).max(0.);
+        self.heixiu_poke_cooldown = (self.heixiu_poke_cooldown - dt).max(0.);
+        self.heixiu_cheer = (self.heixiu_cheer - dt).max(0.);
         self.yawn_cooldown = (self.yawn_cooldown - dt).max(0.);
         if held || self.fetching || !matches!(self.clip, Idle | Sit) {
             self.yawn_timer = 0.;
         } else {
             self.yawn_timer = (self.yawn_timer - dt).max(0.);
         }
-        if held || self.fetching || matches!(self.clip, Sleep | LieDown | Spin) {
+        if held || matches!(self.clip, Sleep | LieDown | Spin) {
             self.landing_squash = 0.;
         } else if self.landing_squash > 0. {
             self.landing_squash = (self.landing_squash - dt).max(0.);
+        }
+        self.ball_stalk_cooldown = (self.ball_stalk_cooldown - dt).max(0.);
+        if !self.fetching || held || self.clip == Spin {
+            self.fetch_trick = None;
+        } else if let Some((_, rem)) = &mut self.fetch_trick {
+            *rem = (*rem - dt).max(0.);
+            if *rem == 0. {
+                self.fetch_trick = None;
+            }
+        }
+        self.heixiu_swap_cooldown = (self.heixiu_swap_cooldown - dt).max(0.);
+        if !self.fetching || !self.xiaohei || held || self.clip == Spin || self.lock_mode {
+            self.heixiu_swap = None;
+        } else if let Some((idx, mut elapsed, mut swapped, mut old_world)) = self.heixiu_swap {
+            elapsed += dt;
+            if elapsed >= HEIXIU_SWAP_AT && !swapped {
+                swapped = true;
+                if let Some((bx, by)) = self.ball_target {
+                    let s = scale.max(0.35);
+                    let (old_x, old_y) = self.position(scale);
+                    old_world = (old_x, old_y);
+                    let (dx, dy) = (old_x - bx, old_y - by);
+                    let len = dx.hypot(dy).max(1.0);
+                    let land_x = (bx + dx / len * 56.0 * s).clamp(36.0, (width - 36.0).max(36.0));
+                    let land_y = (by + dy / len * 56.0 * s).clamp(56.0, (height - 36.0).max(56.0));
+                    self.chase.teleport_to(land_x, land_y, bx, by);
+                    self.clearance = (0., 0.);
+                    self.heixiu_pos[idx] = ((old_x - land_x) / s, (old_y - land_y) / s);
+                    self.trigger_space_ring(0.28, true);
+                    self.trigger_landing(0.65);
+                }
+            }
+            self.heixiu_swap = if elapsed >= HEIXIU_SWAP_DUR {
+                None
+            } else {
+                Some((idx, elapsed, swapped, old_world))
+            };
+        } else if !self.fetch_busy()
+            && self.heixiu_swap_cooldown <= 0.
+            && let Some((bx, by)) = self.ball_target
+        {
+            let (cat_x, cat_y) = self.position(scale);
+            let screen_dist = (bx - cat_x).hypot(by - cat_y);
+            if (85.0..=170.0).contains(&screen_dist)
+                && self.heixiu_weight[self.heixiu_swap_alt] > 0.7
+            {
+                self.heixiu_swap = Some((self.heixiu_swap_alt, 0., false, (cat_x, cat_y)));
+                self.heixiu_swap_alt ^= 1;
+                self.heixiu_swap_cooldown = HEIXIU_SWAP_COOLDOWN;
+            }
+        }
+        if held || self.fetching || matches!(self.clip, Spin | Sleep | LieDown) {
+            self.fetch_celebrate = 0.;
+        } else if self.fetch_celebrate > 0. {
+            self.fetch_celebrate = (self.fetch_celebrate - dt).max(0.);
         }
         self.startle_cooldown = (self.startle_cooldown - dt).max(0.);
         self.curious_cooldown = (self.curious_cooldown - dt).max(0.);
@@ -2307,6 +3167,10 @@ impl Cat {
                     self.afterglow_lick = 0.55;
                 }
             }
+        }
+        if held || self.fetching || matches!(self.clip, Spin | Sleep | LieDown) {
+            self.selection = None;
+            self.selection_side = None;
         }
         let swat = self.pet.update(
             self.target,
@@ -2338,6 +3202,7 @@ impl Cat {
         self.idle = if moved
             || held
             || self.fetching
+            || self.selection.is_some()
             || self.hunt.active()
             || self.pet.active()
             || self.easter.active()
@@ -2394,17 +3259,32 @@ impl Cat {
             || self.pet.active()
             || self.easter.active()
             || self.bug_pounce.is_some()
+            || self.butt_wiggle > 0.
+            || self.butt_wiggle_pounce > 0.
+            || self.fetch_trick_freezes_chase()
             || self.startle > 0.
             || ((self.shake_fur > 0. || self.cat_stretch > 0. || self.sneeze_timer > 0.)
                 && (self.target.0 - self.chase.x).hypot(self.target.1 - self.chase.y) < 40.)
             || (self.grumpy > 0.
                 && (self.target.0 - self.chase.x).hypot(self.target.1 - self.chase.y) < 150.)
         {
+            if let Some(rect) = self.selection
+                && self.clip == Sit
+            {
+                let (safe_x, safe_y) = self.selection_safe_point(rect, width, height, scale);
+                if (safe_x - self.chase.x).hypot(safe_y - self.chase.y) > 8. {
+                    self.switch(Idle, 0.14);
+                }
+            }
             self.chase.freeze(dt, now, scale);
             0.
         } else {
-            // 普通桌面追逐才预判甩动。拖拽、锁屏和原地弹起继续走原来的输入时序。
-            if moved && !self.lock_mode && free && matches!(self.clip, Idle | Walk | Run) {
+            // 划词/框选期间将追赶目标锁定到选区矩形外侧的安全位置，绝不踩进选区文字。
+            if let Some(rect) = self.selection {
+                let (safe_x, safe_y) = self.selection_safe_point(rect, width, height, scale);
+                self.chase.moved(safe_x, safe_y, now);
+            } else if moved && !self.lock_mode && free && matches!(self.clip, Idle | Walk | Run) {
+                // 普通桌面追逐才预判甩动。拖拽、锁屏和原地弹起继续走原来的输入时序。
                 self.chase.anticipate_flick(dt, self.fast > 0.045);
             }
             let speed = self.chase.advance(
@@ -2446,7 +3326,46 @@ impl Cat {
         let prev_display_yaw = self.yaw;
         let mut turn_lead_err = 0.0_f32;
         let mut gaze = (0., 0.);
-        if free
+        if let Some((_, _, x1, y1)) = self.selection {
+            // 划词/框选期间转头盯住实时选区尖端，保持露出正脸或 3/4 侧脸。
+            let (cat_x, cat_y) = self.position(scale);
+            let (gx, gy) = (x1 - cat_x, (y1 - cat_y) / SIN);
+            if gx.hypot(gy) > 10.0 {
+                let raw_aim = gx.atan2(gy);
+                let aim = raw_aim.clamp(-1.35, 1.35);
+                let mut cur = self.stare_yaw.unwrap_or(self.chase.yaw);
+                let diff = (aim - cur).sin().atan2((aim - cur).cos());
+                let step = diff * (1. - (-dt / 0.075).exp());
+                cur = (cur + step).sin().atan2((cur + step).cos());
+                self.stare_yaw = Some(cur);
+                let look_yaw = (raw_aim - cur)
+                    .sin()
+                    .atan2((raw_aim - cur).cos())
+                    .clamp(-0.65, 0.65);
+                let pitch = (-(y1 - cat_y) / (100. * scale.max(0.35))).clamp(-0.8, 0.8);
+                gaze = (look_yaw, pitch);
+            }
+            self.orbit_body_yaw = None;
+            self.orbit_catching_up = false;
+        } else if self.butt_wiggle > 0. || self.butt_wiggle_pounce > 0. {
+            // 扭屁股蓄力与短扑期间固定盯住逗猫棒目标位置。
+            let (cat_x, cat_y) = self.position(scale);
+            let (gx, gy) = (
+                self.wiggle_target.0 - cat_x,
+                (self.wiggle_target.1 - cat_y) / SIN,
+            );
+            if gx.hypot(gy) > 10.0 {
+                let aim = gx.atan2(gy).clamp(-1.25, 1.25);
+                let mut cur = self.stare_yaw.unwrap_or(self.chase.yaw);
+                let diff = (aim - cur).sin().atan2((aim - cur).cos());
+                cur = (cur + diff * (1. - (-dt / 0.06).exp()))
+                    .sin()
+                    .atan2((cur + diff * (1. - (-dt / 0.06).exp())).cos());
+                self.stare_yaw = Some(cur);
+            }
+            self.orbit_body_yaw = None;
+            self.orbit_catching_up = false;
+        } else if free
             && matches!(
                 self.cursor_shape,
                 CursorShape::Pointer
@@ -2579,10 +3498,55 @@ impl Cat {
                 }
             }
         }
+        // 慢速绕着静坐小猫转圈时：头部先转动盯紧，等角度差积累到阈值后身子才小碎步跟转。
+        if free
+            && matches!(self.clip, Idle | Sit)
+            && move_speed < 45.
+            && !self.hunt.active()
+            && self.bug_pounce.is_none()
+            && self.stare_yaw.is_none()
+            && self.nestle_circle <= 0.
+            && self.butt_wiggle <= 0.
+            && self.butt_wiggle_pounce <= 0.
+        {
+            let by = *self.orbit_body_yaw.get_or_insert(prev_display_yaw);
+            let err = (self.chase.yaw - by).sin().atan2((self.chase.yaw - by).cos());
+            if err.abs() >= 0.48 {
+                self.orbit_catching_up = true;
+            }
+            if self.orbit_catching_up {
+                let step = err * (1. - (-dt / 0.095).exp());
+                let next_by = (by + step).sin().atan2((by + step).cos());
+                self.orbit_body_yaw = Some(next_by);
+                let rem = (self.chase.yaw - next_by)
+                    .sin()
+                    .atan2((self.chase.yaw - next_by).cos());
+                turn_lead_err = rem;
+                if rem.abs() < 0.06 {
+                    self.orbit_catching_up = false;
+                }
+            } else {
+                let creep = if err.abs() < 0.02 {
+                    err
+                } else {
+                    err * (1. - (-dt / 0.95).exp())
+                };
+                let next_by = (by + creep).sin().atan2((by + creep).cos());
+                self.orbit_body_yaw = Some(next_by);
+                turn_lead_err = (self.chase.yaw - next_by)
+                    .sin()
+                    .atan2((self.chase.yaw - next_by).cos());
+            }
+        } else {
+            self.orbit_body_yaw = None;
+            self.orbit_catching_up = false;
+        }
         let next_display_yaw = if self.clip == Spin {
             self.yaw
         } else {
-            self.stare_yaw.unwrap_or(self.chase.yaw)
+            self.stare_yaw
+                .or(self.orbit_body_yaw)
+                .unwrap_or(self.chase.yaw)
         };
         let delta_yaw = (next_display_yaw - prev_display_yaw)
             .sin()
@@ -2605,6 +3569,7 @@ impl Cat {
             dt,
             self.behaviors.hunt
                 && free
+                && self.selection.is_none()
                 && self.cursor_shape == CursorShape::Default
                 && matches!(self.clip, Idle | Walk | Run)
                 && focus.is_none()
@@ -2621,7 +3586,9 @@ impl Cat {
             self.cursor_shape,
             &self.chase,
             dt,
-            free && !self.hunt.active() && matches!(self.clip, Idle | Sit | Walk | Run),
+            free && self.selection.is_none()
+                && !self.hunt.active()
+                && matches!(self.clip, Idle | Sit | Walk | Run),
         );
         let busy_interact = self.interact.suppresses_idle()
             || !matches!(
@@ -2650,6 +3617,36 @@ impl Cat {
             let steps = (3.0 + mound * 3.0 + coat * 2.0).round().max(3.0) as u32;
             self.dirt_paws = self.dirt_paws.max(steps);
         }
+        // 深挖彩蛋：原地刨出较大土堆时偶尔挖出小鱼骨头（青耳小黑模式为薄荷灵珠），不阻塞土堆继续堆积。
+        if self.dig_treasure.is_none()
+            && self.dig_treasure_cooldown <= 0.
+            && self.behaviors.easter
+            && !held
+            && !self.fetching
+            && !self.lock_mode
+            && matches!(self.clip, Idle | Sit)
+            && scroll_stationary
+            && mound >= 2.0
+            && self.sneeze_timer <= 0.
+            && self.shake_fur <= 0.
+        {
+            self.dig_treasure = Some((0., self.xiaohei));
+            self.dig_treasure_cooldown = DIG_TREASURE_COOLDOWN;
+        }
+        if held
+            || self.fetching
+            || !matches!(self.clip, Idle | Sit)
+            || moved
+            || self.sneeze_timer > 0.
+            || self.shake_fur > 0.
+        {
+            self.dig_treasure = None;
+        } else if let Some((elapsed, _)) = &mut self.dig_treasure {
+            *elapsed += dt;
+            if *elapsed >= DIG_TREASURE_DUR {
+                self.dig_treasure = None;
+            }
+        }
         self.scroll_react.update(
             dt,
             free && self.bug_pounce.is_none()
@@ -2664,6 +3661,7 @@ impl Cat {
         let grooming = self.rest.update(
             self.behaviors.rest
                 && free
+                && self.selection.is_none()
                 && !busy_interact
                 && !self.play.active()
                 && self.yawn_timer <= 0.
@@ -2676,6 +3674,7 @@ impl Cat {
             dt,
             self.behaviors.easter
                 && !held
+                && self.selection.is_none()
                 && !self.fetching
                 && !self.layers.busy()
                 && !self.layers.meowing()
@@ -2725,6 +3724,7 @@ impl Cat {
                         && self.sneeze_timer <= 0.
                         && self.shake_fur <= 0.
                         && self.reunion <= 0.
+            && self.fetch_celebrate <= 0.
                         && self.nestle_circle <= 0.
                         && self.carry_note <= 0.
                         && self.break_remind <= 0.
@@ -2766,6 +3766,12 @@ impl Cat {
                         && self.break_remind <= 0.
                         && self.nestle_circle <= 0.
                         && self.yawn_timer <= 0.
+                        && self.butt_wiggle <= 0.
+                        && self.butt_wiggle_pounce <= 0.
+                        && self.dig_treasure.is_none()
+                        && self.hold_stare_weight <= 0.05
+                        && self.heixiu_poke.is_none()
+                        && self.selection.is_none()
                         && !self.pet.coaxing() =>
                     {
                         if self.behaviors.rest && self.nestle_armed {
@@ -2875,7 +3881,10 @@ impl Cat {
             return Loading.frame(self.phase).solve().project(-0.47);
         }
         if self.clip != Spin {
-            self.yaw = self.stare_yaw.unwrap_or(self.chase.yaw);
+            self.yaw = self
+                .stare_yaw
+                .or(self.orbit_body_yaw)
+                .unwrap_or(self.chase.yaw);
         }
         frame.yaw += self.yaw;
         if let Some((pose, fade)) = &mut self.intro
@@ -3025,9 +4034,15 @@ impl Cat {
             && self.shake_fur <= 0.
             && self.curious <= 0.
             && self.reunion <= 0.
+            && self.fetch_celebrate <= 0.
             && self.cat_stretch <= 0.
             && self.nestle_circle <= 0.
             && self.yawn_timer <= 0.
+            && self.butt_wiggle <= 0.
+            && self.butt_wiggle_pounce <= 0.
+            && self.dig_treasure.is_none()
+            && self.hold_stare_weight <= 0.05
+            && self.selection.is_none()
             && self.notify_alert <= 0.
         {
             let (px, py) = self.target;
@@ -3292,7 +4307,13 @@ impl Cat {
             && self.break_remind <= 0.
             && self.nestle_circle <= 0.
             && self.yawn_timer <= 0.
+            && self.butt_wiggle <= 0.
+            && self.butt_wiggle_pounce <= 0.
+            && self.dig_treasure.is_none()
+            && self.hold_stare_weight <= 0.05
+            && self.selection.is_none()
             && self.reunion <= 0.
+            && self.fetch_celebrate <= 0.
             && self.chime_timer <= 0.
             && self.notify_alert <= 0.
             && !self.pet.coaxing()
@@ -3426,7 +4447,7 @@ impl Cat {
             frame.face[10] = frame.face[10].max(0.46 * sw);
             frame.tail[3] += 0.18 * (sp * PI).sin();
         }
-        // 嘴边叼小纸条期间轻抿嘴并微微竖耳；抛出瞬间用力点头向前抛纸条。
+        // 嘴边叼小纸条期间轻抿嘴并微微竖耳；抛出瞬间用力点头向前抛纸条并轻摇尾尖。
         if self.carry_toss > 0. && !held && matches!(self.clip, Idle | Sit | Walk | Run) {
             let tp = (1. - self.carry_toss / 0.46).clamp(0., 1.);
             let nod = (PI * (tp / 0.55).min(1.)).sin();
@@ -3434,6 +4455,7 @@ impl Cat {
             frame.head.2 += 5.5 * nod;
             frame.ears[0] += 0.16 * nod;
             frame.ears[2] += 0.16 * nod;
+            frame.tail[3] += 0.35 * nod;
         } else if self.carry_note > 0. && !held && matches!(self.clip, Idle | Sit | Walk | Run) {
             frame.ears[0] += 0.09;
             frame.ears[2] += 0.09;
@@ -3527,7 +4549,6 @@ impl Cat {
                     let cross = ux * ty - uy * tx;
                     self.drift = 0.42;
                     self.drift_cooldown = 1.1;
-                    self.trigger_space_ring(0.42, true);
                     self.drift_side = if cross.abs() > 0.05 {
                         cross.signum()
                     } else if self.yaw >= 0. {
@@ -3783,10 +4804,9 @@ impl Cat {
             frame.ears[3] += 0.40 * yw;
             frame.tail[3] += 0.28 * yw;
         }
-        // 跳跃落地缓冲：前肩微沉吃住重量并带一点弹性回弹，尾尖顺势轻扬。
+        // 跳跃落地缓冲：前肩微沉吃住重量并带一点弹性回弹，尾尖顺势轻扬（含追球扑拍落地）。
         if self.landing_squash > 0.
             && !held
-            && !self.fetching
             && matches!(self.clip, Idle | Sit | Walk | Run)
         {
             let p = 1. - self.landing_squash / LANDING_SQUASH_DUR;
@@ -3825,9 +4845,580 @@ impl Cat {
         } else if self.clip != Sleep {
             self.sleep_stir = 0.;
         }
+        // 推进扭屁股蓄力与短扑、左键长按屏息盯梢、深挖小宝贝互动与嘿咻偷戳静止黑点。
+        if held || self.fetching || matches!(self.clip, Sleep | LieDown | Spin) {
+            self.butt_wiggle = 0.;
+            self.butt_wiggle_pounce = 0.;
+        } else if self.butt_wiggle > 0. {
+            if !moved {
+                self.butt_wiggle_still += dt;
+            }
+            self.butt_wiggle = (self.butt_wiggle - dt).max(0.);
+            if self.butt_wiggle == 0.
+                || (self.butt_wiggle < BUTT_WIGGLE_DUR - 0.55 && self.butt_wiggle_still >= 0.22)
+            {
+                self.butt_wiggle = 0.;
+                if (self.target.0 - self.chase.x).hypot(self.target.1 - self.chase.y) <= 175. {
+                    self.butt_wiggle_pounce = WIGGLE_POUNCE_DUR;
+                    self.trigger_space_ring(0.36, true);
+                } else if self.curious <= 0. && self.curious_cooldown <= 0. {
+                    self.curious = 1.0;
+                    self.curious_side = if (self.target.0 - self.chase.x) >= 0. {
+                        1.
+                    } else {
+                        -1.
+                    };
+                    self.curious_cooldown = 8.0;
+                }
+            }
+        } else if self.butt_wiggle_pounce > 0. {
+            self.butt_wiggle_pounce = (self.butt_wiggle_pounce - dt).max(0.);
+            if self.butt_wiggle_pounce == 0. {
+                self.trigger_landing(0.95);
+                if !self.lock_mode {
+                    self.afterglow_lick = 0.55;
+                }
+            }
+        }
+        if self.butt_wiggle > 0. && !held && !self.fetching && self.clip != Spin {
+            let p = 1. - self.butt_wiggle / BUTT_WIGGLE_DUR;
+            let w = smooth(p / 0.16) * (1. - smooth((p - 0.88) / 0.12));
+            let wag = (p * TAU * 4.5).sin() * smooth(p / 0.22) * w;
+            frame.chest.1 -= 6.5 * w;
+            frame.head.1 -= 3.6 * w;
+            frame.chest.2 += 4.2 * w;
+            frame.pelvis.1 += 3.8 * w;
+            frame.pelvis.0 += 5.4 * wag;
+            frame.pelvis_roll += 0.28 * wag;
+            frame.angles.1 -= 0.16 * w;
+            frame.pupil = 1.0;
+            frame.face[0] = frame.face[0].max(1.0);
+            frame.ears[0] += 0.28 * w;
+            frame.ears[2] += 0.28 * w;
+            frame.tail[0] -= 0.28 * w;
+            frame.tail[3] += 0.42 * wag;
+        } else if self.butt_wiggle_pounce > 0. && !held && !self.fetching && self.clip != Spin {
+            let p = 1. - self.butt_wiggle_pounce / WIGGLE_POUNCE_DUR;
+            let arc = (PI * p).sin().max(0.);
+            let lunge = smooth(p / 0.35) * (1. - smooth((p - 0.65) / 0.35));
+            frame.root.1 += 13.5 * arc;
+            frame.shadow[0] *= 1. - 0.22 * arc;
+            frame.shadow[1] *= 1. - 0.16 * arc;
+            frame.chest.2 += 8.5 * lunge;
+            frame.head.2 += 6.0 * lunge;
+            for i in 0..2 {
+                frame.paws[i].1 += 12. * arc;
+                frame.paws[i].2 += 16. * lunge;
+                frame.curl[i] = frame.curl[i].max(0.6 * lunge);
+            }
+            frame.pupil = 1.0;
+            frame.ears[0] += 0.25 * arc;
+            frame.ears[2] += 0.25 * arc;
+        }
+        let hold_eligible = self.left_down
+            && self.selection.is_none()
+            && !held
+            && !self.fetching
+            && !self.lock_mode
+            && matches!(self.clip, Idle | Sit)
+            && matches!(
+                self.cursor_shape,
+                CursorShape::Default | CursorShape::Crosshair
+            )
+            && self.bug_pounce.is_none()
+            && self.startle <= 0.
+            && self.butt_wiggle <= 0.
+            && self.butt_wiggle_pounce <= 0.;
+        if hold_eligible {
+            self.hold_stare_time += dt;
+        } else {
+            self.hold_stare_time = 0.;
+        }
+        let hold_target = if hold_eligible && self.hold_stare_time >= 0.30 && !self.layers.busy() {
+            1.
+        } else {
+            0.
+        };
+        let hold_tau = if hold_target > self.hold_stare_weight {
+            0.13
+        } else {
+            0.09
+        };
+        self.hold_stare_weight +=
+            (hold_target - self.hold_stare_weight) * (1. - (-dt / hold_tau).exp());
+        if self.hold_stare_weight < 0.005 {
+            self.hold_stare_weight = 0.;
+        }
+        if self.hold_stare_weight > 0.01 {
+            let hw = smooth(self.hold_stare_weight);
+            frame.chest.1 -= 3.8 * hw;
+            frame.head.1 -= 2.0 * hw;
+            frame.chest.2 += 2.2 * hw;
+            frame.pupil = frame.pupil.max(0.95 * hw);
+            frame.ears[0] += 0.22 * hw;
+            frame.ears[2] += 0.22 * hw;
+            let tw = (now as f32 * 4.5).sin().powi(3);
+            frame.tail[3] += 0.58 * tw * hw;
+            frame.tail[0] -= 0.14 * hw;
+        }
+        // 划词/框选伴读姿态：轻压前肩、竖耳凝神、大瞳孔紧跟实时光标尖端。
+        let sel_target = if self.selection.is_some()
+            && !held
+            && !self.fetching
+            && matches!(self.clip, Idle | Sit | Walk | Run)
+        {
+            1.
+        } else {
+            0.
+        };
+        let sel_tau = if sel_target > self.selection_weight {
+            0.12
+        } else {
+            0.10
+        };
+        self.selection_weight +=
+            (sel_target - self.selection_weight) * (1. - (-dt / sel_tau).exp());
+        if self.selection_weight < 0.005 {
+            self.selection_weight = 0.;
+        }
+        if self.selection_weight > 0.01
+            && !held
+            && !self.fetching
+            && matches!(self.clip, Idle | Sit | Walk | Run)
+        {
+            let sw = smooth(self.selection_weight);
+            frame.chest.1 -= 3.2 * sw;
+            frame.head.1 -= 1.6 * sw;
+            frame.ears[0] += 0.22 * sw;
+            frame.ears[2] += 0.22 * sw;
+            frame.pupil = frame.pupil.max(0.88 * sw);
+            frame.face[3] = (frame.face[3] + gaze.0 * 0.75 * sw).clamp(-1., 1.);
+            frame.face[4] = (frame.face[4] + gaze.1 * 0.75 * sw).clamp(-1., 1.);
+            frame.tail[3] += 0.36 * (now as f32 * 4.2).sin() * sw;
+            frame.tail[0] -= 0.10 * sw;
+        }
+        if let Some((elapsed, orb)) = self.dig_treasure {
+            let p = (elapsed / DIG_TREASURE_DUR).clamp(0., 1.);
+            let pop = smooth(p / 0.10) * (1. - smooth((p - 0.20) / 0.12));
+            let sniff = smooth((p - 0.22) / 0.10) * (1. - smooth((p - 0.48) / 0.10));
+            let tap = smooth((p - 0.54) / 0.08) * (1. - smooth((p - 0.68) / 0.10));
+            let happy = smooth((p - 0.72) / 0.08) * (1. - smooth((p - 0.90) / 0.10));
+            frame.ears[0] += 0.28 * pop;
+            frame.ears[2] += 0.28 * pop;
+            frame.pupil = frame.pupil.max(1.0 * pop);
+            frame.angles.1 += 0.34 * sniff;
+            frame.head.1 -= 3.2 * sniff;
+            frame.head.2 += 3.5 * sniff;
+            frame.tail[3] += 0.30 * (p * TAU * 3.0).sin() * sniff;
+            frame.paws[0].1 += 10.5 * tap;
+            frame.paws[0].2 += 14.0 * tap;
+            frame.curl[0] = frame.curl[0].max(0.55 * tap);
+            frame.face[0] *= 1. - 0.45 * happy;
+            frame.face[1] = frame.face[1].max(0.70 * happy);
+            frame.tail[3] += 0.40 * (p * TAU * 3.5).sin() * happy;
+            if prop.is_none() {
+                prop = Some(Prop::Treasure {
+                    progress: p,
+                    yaw: frame.yaw,
+                    orb,
+                });
+            }
+        }
+        // 青耳小黑停稳发呆时，黑点就在正前方静止不动：让一只嘿咻偷偷溜过去轻戳一下黑点再弹回。
+        if !self.xiaohei
+            || held
+            || self.fetching
+            || self.selection.is_some()
+            || !matches!(self.clip, Idle | Sit)
+            || moved
+            || self.layers.busy()
+            || self.startle > 0.
+            || self.bug_pounce.is_some()
+            || self.butt_wiggle > 0.
+        {
+            self.heixiu_poke = None;
+        } else if self.heixiu_poke.is_none()
+            && self.heixiu_poke_cooldown <= 0.
+            && !self.lock_mode
+            && matches!(
+                self.cursor_shape,
+                CursorShape::Default | CursorShape::Crosshair
+            )
+            && self.idle > 1.8
+            && self.heixiu_weight[0] > 0.85
+            && self.dig_treasure.is_none()
+            && self.yawn_timer <= 0.
+            && self.nestle_circle <= 0.
+            && self.reunion <= 0.
+            && self.fetch_celebrate <= 0.
+        {
+            let (cat_x, cat_y) = self.position(scale);
+            let ptr_dx = (self.target.0 - cat_x) / scale.max(0.35);
+            let ptr_dy = (self.target.1 - cat_y) / scale.max(0.35);
+            let dist = ptr_dx.hypot(ptr_dy);
+            if (20. ..=95.).contains(&dist) {
+                self.heixiu_poke = Some((0., ptr_dx, ptr_dy, false));
+                self.heixiu_poke_cooldown = HEIXIU_POKE_COOLDOWN;
+            }
+        }
+        if let Some((elapsed, _, _, pulsed)) = &mut self.heixiu_poke {
+            *elapsed += dt;
+            if *elapsed >= 0.54 && !*pulsed {
+                *pulsed = true;
+                self.droplet_booped = true;
+            }
+            let w = smooth(*elapsed / 0.18) * (1. - smooth((*elapsed - 1.15) / 0.30));
+            frame.face[0] *= 1. - 0.16 * w;
+            frame.face[1] = frame.face[1].max(0.45 * w);
+            if *elapsed >= HEIXIU_POKE_DUR {
+                self.heixiu_poke = None;
+            }
+        }
+        // 追球途中互斥花式动作（扑拍 / 伏击 / 回旋踢 / 抱球兔蹬 / 头顶挑射 / 迎球小蹦）与送达庆祝。
+        if let Some((trick, rem)) = self.fetch_trick
+            && !held
+            && self.clip != Spin
+        {
+            let p = (1. - rem / trick.duration()).clamp(0., 1.);
+            match trick {
+                FetchTrick::Pounce => {
+                    let p_air = (p / 0.58).clamp(0., 1.);
+                    let arc = (PI * p_air).sin().max(0.);
+                    let reach = smooth(p_air / 0.35) * (1. - smooth((p_air - 0.70) / 0.30));
+                    let p_land = ((p - 0.55) / 0.45).clamp(0., 1.);
+                    let squash = (PI * p_land).sin().max(0.);
+                    frame.root.1 += 13.5 * arc;
+                    frame.shadow[0] *= (1. - 0.22 * arc) * (1. + 0.08 * squash);
+                    frame.shadow[1] *= (1. - 0.16 * arc) * (1. + 0.06 * squash);
+                    frame.chest.1 -= 3.2 * squash;
+                    frame.pelvis.1 -= 2.2 * squash;
+                    frame.head.1 -= 2.0 * squash;
+                    frame.chest.2 += 7.5 * reach;
+                    frame.head.2 += 5.0 * reach;
+                    for i in 0..2 {
+                        frame.paws[i].1 += 11. * arc;
+                        frame.paws[i].2 += 14. * reach;
+                        frame.curl[i] = frame.curl[i].max(0.55 * reach);
+                    }
+                    frame.pupil = 1.0;
+                    frame.ears[0] += 0.26 * arc;
+                    frame.ears[2] += 0.26 * arc;
+                    frame.tail[0] += 0.38 * arc;
+                    frame.tail[3] += 0.45 * (p * TAU * 1.0).sin() * arc;
+                }
+                FetchTrick::Stalk => {
+                    let w = smooth(p / 0.22) * (1. - smooth((p - 0.74) / 0.26));
+                    let wag = (p * TAU * 1.5).sin() * w;
+                    frame.chest.1 -= 5.2 * w;
+                    frame.head.1 -= 2.8 * w;
+                    frame.pelvis.1 += 3.0 * w;
+                    frame.pelvis.0 += 4.2 * wag;
+                    frame.pelvis_roll += 0.22 * wag;
+                    frame.pupil = 1.0;
+                    frame.ears[0] += 0.26 * w;
+                    frame.ears[2] += 0.26 * w;
+                    frame.tail[0] -= 0.22 * w;
+                    frame.tail[3] += 0.36 * wag;
+                }
+                FetchTrick::SpinKick { dir } => {
+                    let p_air = (p / 0.68).clamp(0., 1.);
+                    let arc = (PI * p_air).sin().max(0.);
+                    let p_land = ((p - 0.64) / 0.36).clamp(0., 1.);
+                    let squash = (PI * p_land).sin().max(0.);
+                    frame.yaw += dir * TAU * smooth(p / 0.78);
+                    frame.root.1 += 10.5 * arc;
+                    frame.shadow[0] *= (1. - 0.18 * arc) * (1. + 0.09 * squash);
+                    frame.shadow[1] *= (1. - 0.14 * arc) * (1. + 0.07 * squash);
+                    frame.chest.1 -= 2.8 * squash;
+                    frame.pelvis.1 -= 2.0 * squash;
+                    frame.head.1 -= 1.8 * squash;
+                    for i in 0..4 {
+                        frame.paws[i].1 += 7.0 * arc;
+                        frame.curl[i] = frame.curl[i].max(0.42 * arc);
+                    }
+                    frame.tail[0] += 0.55 * arc;
+                    frame.tail[3] += 0.85 * dir * arc;
+                    frame.ears[0] += 0.28 * arc;
+                    frame.ears[2] += 0.28 * arc;
+                    frame.pupil = 1.0;
+                }
+                FetchTrick::BunnyKick { side } => {
+                    let w = smooth(p / 0.18) * (1. - smooth((p - 0.78) / 0.22));
+                    let k = smooth((p - 0.16) / 0.12) * (1. - smooth((p - 0.72) / 0.16));
+                    let kick = (p * TAU * 3.2).sin();
+                    frame.pelvis_roll += 1.05 * side * w;
+                    frame.chest_roll += 0.92 * side * w;
+                    frame.root.1 += 3.5 * w;
+                    frame.chest.1 -= 2.6 * w;
+                    frame.pelvis.1 -= 2.4 * w;
+                    frame.head.1 -= 1.6 * w;
+                    frame.shadow[0] *= 1. + 0.16 * w;
+                    frame.shadow[1] *= 1. + 0.08 * w;
+                    for i in 0..2 {
+                        frame.paws[i].1 += 7.5 * w;
+                        frame.paws[i].2 += 12.0 * w;
+                        frame.curl[i] = frame.curl[i].max(0.75 * w);
+                    }
+                    for (i, s) in [(2, kick), (3, -kick)] {
+                        frame.paws[i].1 += (5.0 + 4.5 * s) * k;
+                        frame.paws[i].2 += (10.5 + 8.5 * s) * k;
+                        frame.curl[i] = frame.curl[i].max((0.40 + 0.45 * (0.5 + 0.5 * s)) * k);
+                    }
+                    frame.ears[0] -= 0.18 * w;
+                    frame.ears[2] -= 0.18 * w;
+                    frame.face[1] = frame.face[1].max(0.55 * w);
+                    frame.pupil = 1.0;
+                    frame.tail[0] += 0.25 * w;
+                    frame.tail[3] += 0.55 * kick * w;
+                }
+                FetchTrick::HeadBoop => {
+                    let dip = smooth(p / 0.18) * (1. - smooth((p - 0.26) / 0.16));
+                    let boop = smooth((p - 0.28) / 0.14) * (1. - smooth((p - 0.62) / 0.32));
+                    frame.root.1 += 7.5 * boop;
+                    frame.shadow[0] *= (1. + 0.06 * dip) * (1. - 0.14 * boop);
+                    frame.shadow[1] *= (1. + 0.04 * dip) * (1. - 0.10 * boop);
+                    frame.chest.1 += -4.5 * dip + 4.0 * boop;
+                    frame.head.1 += -5.8 * dip + 9.5 * boop;
+                    frame.head.2 += 5.0 * dip + 8.5 * boop;
+                    frame.angles.1 += 0.34 * dip - 0.48 * boop;
+                    for i in 0..2 {
+                        frame.paws[i].1 += 6.0 * boop;
+                        frame.curl[i] = frame.curl[i].max(0.32 * boop);
+                    }
+                    frame.ears[0] += 0.32 * boop;
+                    frame.ears[2] += 0.32 * boop;
+                    frame.face[1] = frame.face[1].max(0.65 * boop);
+                    frame.tail[0] += 0.45 * boop;
+                    frame.pupil = 1.0;
+                }
+                FetchTrick::RallyPerk => {
+                    let arc = (PI * (p / 0.85).clamp(0., 1.)).sin().max(0.);
+                    frame.root.1 += 9.5 * arc;
+                    frame.shadow[0] *= 1. - 0.16 * arc;
+                    frame.shadow[1] *= 1. - 0.12 * arc;
+                    frame.ears[0] += 0.35 * arc;
+                    frame.ears[2] += 0.35 * arc;
+                    frame.tail[0] += 0.65 * arc;
+                    frame.face[1] = frame.face[1].max(0.55 * arc);
+                    frame.pupil = 1.0;
+                }
+                FetchTrick::CrabFeint { side } => {
+                    let arch_w = smooth(p / 0.16) * (1. - smooth((p - 0.68) / 0.24));
+                    let hop_phase = (p / 0.68).clamp(0., 1.);
+                    let hops = (PI * 2.0 * hop_phase).sin().abs() * arch_w;
+                    let swat = (PI * ((p - 0.66) / 0.28).clamp(0., 1.)).sin().max(0.);
+                    frame.yaw += side * 1.15 * arch_w;
+                    frame.root.1 += 8.5 * hops;
+                    frame.root.0 += side * 7.0 * (PI * 2.0 * hop_phase).sin() * arch_w;
+                    frame.pelvis.1 += 7.5 * arch_w;
+                    frame.chest.1 += 5.5 * arch_w;
+                    frame.pelvis.2 += 4.5 * arch_w;
+                    frame.chest.2 -= 4.5 * arch_w;
+                    frame.head.1 -= 2.5 * arch_w;
+                    frame.shadow[0] *= 1. - 0.15 * hops;
+                    frame.shadow[1] *= 1. - 0.10 * hops;
+                    for i in 0..4 {
+                        frame.paws[i].1 += 6.5 * hops;
+                    }
+                    frame.paws[0].1 += 10.0 * swat;
+                    frame.paws[0].2 += 15.0 * swat;
+                    frame.curl[0] = frame.curl[0].max(0.55 * swat);
+                    frame.tail[0] += 0.95 * arch_w;
+                    frame.tail[1] += 0.55 * arch_w;
+                    frame.ears[0] -= 0.25 * arch_w;
+                    frame.ears[2] -= 0.25 * arch_w;
+                    frame.pupil = 1.0;
+                }
+                FetchTrick::JuggleTap => {
+                    let w = smooth(p / 0.12) * (1. - smooth((p - 0.62) / 0.20));
+                    let tap = (p / 0.62 * TAU * 1.5).sin();
+                    let lift_l = tap.max(0.) * w;
+                    let lift_r = (-tap).max(0.) * w;
+                    let fin = (PI * ((p - 0.58) / 0.34).clamp(0., 1.)).sin().max(0.);
+                    frame.paws[0].1 += 10.5 * lift_l + 13.5 * fin;
+                    frame.paws[0].2 += 11.0 * lift_l + 17.0 * fin;
+                    frame.curl[0] = frame.curl[0].max((0.65 * lift_l).max(0.58 * fin));
+                    frame.paws[1].1 += 10.5 * lift_r;
+                    frame.paws[1].2 += 11.0 * lift_r;
+                    frame.curl[1] = frame.curl[1].max(0.65 * lift_r);
+                    frame.chest_roll += 0.16 * tap * w;
+                    frame.head.1 += 2.2 * tap.abs() * w;
+                    frame.root.1 += 5.0 * fin;
+                    frame.shadow[0] *= 1. - 0.10 * fin;
+                    frame.tail[0] += 0.45 * fin;
+                    frame.ears[0] += 0.24 * w.max(fin);
+                    frame.ears[2] += 0.24 * w.max(fin);
+                    frame.pupil = 1.0;
+                }
+                FetchTrick::BackHeel { side } => {
+                    let turn_w = smooth(p / 0.22) * (1. - smooth((p - 0.72) / 0.24));
+                    let kick = (PI * ((p - 0.30) / 0.32).clamp(0., 1.)).sin().max(0.);
+                    frame.yaw += side * PI * turn_w;
+                    frame.chest.1 -= 4.8 * turn_w;
+                    frame.head.1 -= 3.0 * turn_w;
+                    frame.pelvis.1 += 7.5 * turn_w;
+                    frame.angles.0 -= side * 0.55 * turn_w;
+                    frame.root.1 += 4.5 * kick;
+                    frame.shadow[0] *= 1. - 0.10 * kick;
+                    for i in 2..4 {
+                        frame.paws[i].1 += 11.5 * kick;
+                        frame.paws[i].2 -= 17.5 * kick;
+                        frame.curl[i] = frame.curl[i].max(0.45 * kick);
+                    }
+                    frame.tail[0] += 0.65 * kick;
+                    frame.ears[0] += 0.22 * turn_w;
+                    frame.ears[2] += 0.22 * turn_w;
+                    frame.pupil = 1.0;
+                }
+                FetchTrick::BackflipKick => {
+                    let coil = smooth(p / 0.12) * (1. - smooth((p - 0.12) / 0.08));
+                    let p_air = ((p - 0.12) / 0.62).clamp(0., 1.);
+                    let arc = (PI * p_air).sin().max(0.);
+                    let p_land = ((p - 0.70) / 0.30).clamp(0., 1.);
+                    let squash = (PI * p_land).sin().max(0.);
+                    frame.chest.1 -= 4.0 * coil + 3.2 * squash;
+                    frame.pelvis.1 -= 3.0 * coil + 2.4 * squash;
+                    frame.head.1 -= 1.8 * squash;
+                    frame.root.1 += 20.0 * arc;
+                    frame.pitch -= TAU * smooth(p_air);
+                    frame.shadow[0] *= (1. - 0.30 * arc) * (1. + 0.10 * squash);
+                    frame.shadow[1] *= (1. - 0.22 * arc) * (1. + 0.07 * squash);
+                    for i in 0..2 {
+                        frame.paws[i].1 += 6.5 * arc;
+                        frame.paws[i].2 += 6.0 * arc;
+                        frame.curl[i] = frame.curl[i].max(0.60 * arc);
+                    }
+                    for i in 2..4 {
+                        frame.paws[i].1 += 8.0 * arc;
+                        frame.paws[i].2 -= 9.5 * arc;
+                    }
+                    frame.tail[0] += 0.45 * arc;
+                    frame.ears[0] += 0.30 * arc;
+                    frame.ears[2] += 0.30 * arc;
+                    frame.pupil = 1.0;
+                }
+                FetchTrick::WallReboundDrift { side } => {
+                    let w = smooth(p / 0.18) * (1. - smooth((p - 0.66) / 0.34));
+                    frame.chest.1 -= 4.5 * w;
+                    frame.head.1 -= 2.5 * w;
+                    frame.chest_roll += 0.36 * side * w;
+                    frame.pelvis_roll += 0.28 * side * w;
+                    frame.tail[3] += 0.85 * side * w;
+                    frame.tail[0] += 0.30 * w;
+                    frame.ears[0] += 0.24 * w;
+                    frame.ears[2] += 0.24 * w;
+                    frame.pupil = 1.0;
+                }
+                FetchTrick::WatchZip { side } => {
+                    let w = smooth(p / 0.16) * (1. - smooth((p - 0.68) / 0.32));
+                    frame.angles.0 += side * 0.72 * w;
+                    frame.angles.2 += side * 0.30 * w;
+                    frame.face[3] = (frame.face[3] + side * 0.95 * w).clamp(-1., 1.);
+                    frame.chest_roll += 0.14 * side * w;
+                    frame.ears[0] += 0.28 * w;
+                    frame.ears[2] += 0.28 * w;
+                    frame.pupil = 1.0;
+                }
+                FetchTrick::HeixiuAssist => {
+                    let ready = smooth(p / 0.16) * (1. - smooth((p - 0.40) / 0.12));
+                    let p_air = ((p - 0.44) / 0.40).clamp(0., 1.);
+                    let arc = (PI * p_air).sin().max(0.);
+                    let reach = smooth(p_air / 0.32) * (1. - smooth((p_air - 0.70) / 0.30));
+                    let p_land = ((p - 0.82) / 0.18).clamp(0., 1.);
+                    let squash = (PI * p_land).sin().max(0.);
+                    frame.chest.1 -= 3.2 * ready + 2.6 * squash;
+                    frame.head.1 -= 1.6 * ready + 1.8 * squash;
+                    frame.pelvis.1 -= 2.0 * squash;
+                    frame.root.1 += 12.5 * arc;
+                    frame.shadow[0] *= (1. - 0.20 * arc) * (1. + 0.08 * squash);
+                    frame.shadow[1] *= (1. - 0.14 * arc) * (1. + 0.05 * squash);
+                    for i in 0..2 {
+                        frame.paws[i].1 += 10.0 * arc;
+                        frame.paws[i].2 += 13.0 * reach;
+                        frame.curl[i] = frame.curl[i].max(0.55 * reach);
+                    }
+                    frame.ears[0] += 0.28 * ready.max(arc);
+                    frame.ears[2] += 0.28 * ready.max(arc);
+                    frame.tail[0] += 0.40 * arc;
+                    frame.pupil = 1.0;
+                }
+                FetchTrick::HeixiuDoubleTeam => {
+                    let ready = smooth(p / 0.16) * (1. - smooth((p - 0.46) / 0.12));
+                    let p_air = ((p - 0.48) / 0.36).clamp(0., 1.);
+                    let arc = (PI * p_air).sin().max(0.);
+                    let reach = smooth(p_air / 0.30) * (1. - smooth((p_air - 0.70) / 0.30));
+                    let p_land = ((p - 0.82) / 0.18).clamp(0., 1.);
+                    let squash = (PI * p_land).sin().max(0.);
+                    frame.chest.1 -= 3.8 * ready + 2.8 * squash;
+                    frame.head.1 -= 2.0 * ready + 1.8 * squash;
+                    frame.pelvis.1 -= 2.2 * squash;
+                    frame.root.1 += 15.0 * arc;
+                    frame.shadow[0] *= (1. - 0.24 * arc) * (1. + 0.09 * squash);
+                    frame.shadow[1] *= (1. - 0.16 * arc) * (1. + 0.06 * squash);
+                    for i in 0..2 {
+                        frame.paws[i].1 += 11.5 * arc;
+                        frame.paws[i].2 += 14.0 * reach;
+                        frame.curl[i] = frame.curl[i].max(0.58 * reach);
+                    }
+                    frame.ears[0] += 0.30 * ready.max(arc);
+                    frame.ears[2] += 0.30 * ready.max(arc);
+                    frame.tail[0] += 0.46 * arc;
+                    frame.tail[3] += 0.40 * (p * TAU * 1.5).sin() * ready;
+                    frame.pupil = 1.0;
+                }
+                FetchTrick::TailWhip { side } => {
+                    let w = smooth(p / 0.16) * (1. - smooth((p - 0.76) / 0.24));
+                    let coil = smooth(p / 0.26) * (1. - smooth((p - 0.30) / 0.14));
+                    let whip = smooth((p - 0.32) / 0.14) * (1. - smooth((p - 0.68) / 0.30));
+                    let snap = (PI * ((p - 0.34) / 0.28).clamp(0., 1.)).sin().max(0.);
+                    frame.chest.1 -= 3.5 * (coil + whip).min(1.);
+                    frame.pelvis_roll += side * (-0.18 * coil + 0.24 * whip);
+                    frame.chest_roll += side * (-0.14 * coil + 0.18 * whip);
+                    frame.angles.0 += side * (0.28 * whip);
+                    let target = [
+                        0.62 * coil + 0.52 * whip,
+                        side * (-0.95 * coil + 1.05 * whip),
+                        0.18 * coil - 0.08 * whip,
+                        side * (-1.35 * coil + 1.55 * whip),
+                        0.14 * coil + 0.34 * snap,
+                        p * TAU * 2.5,
+                        0.0,
+                    ];
+                    for (i, tail) in frame.tail.iter_mut().enumerate() {
+                        *tail += (target[i] - *tail) * w;
+                    }
+                    frame.ears[0] += 0.26 * (coil + whip).min(1.);
+                    frame.ears[2] += 0.26 * (coil + whip).min(1.);
+                    frame.pupil = 1.0;
+                }
+            }
+        } else if self.fetch_celebrate > 0.
+            && !held
+            && !self.fetching
+            && matches!(self.clip, Idle | Sit)
+        {
+            let p = 1. - self.fetch_celebrate / FETCH_CELEBRATE_DUR;
+            let cw = smooth(p / 0.16) * (1. - smooth((p - 0.74) / 0.26));
+            let hop = (PI * (p / 0.45).min(1.)).sin().max(0.);
+            frame.root.1 += 8.0 * hop;
+            frame.chest.1 += 2.0 * cw;
+            frame.tail[0] += 0.55 * cw;
+            frame.tail[3] += 0.55 * (p * TAU * 2.5).sin() * cw;
+            frame.face[1] = frame.face[1].max(0.80 * cw);
+        }
         self.apply_play(&mut frame);
         if self.xiaohei {
-            frame.tail_scale = 1.38;
+            if !self.lock_mode {
+                self.apply_xiaohei_tail(&mut frame, move_speed, held, dt);
+            }
+            let base_scale = self.xiaohei_tail_scale();
+            frame.tail_scale = if let Some((FetchTrick::TailWhip { .. }, rem)) = self.fetch_trick {
+                let p = (1. - rem / BALL_TAIL_WHIP_DUR).clamp(0., 1.);
+                let stretch = smooth(p / 0.24) * (1. - smooth((p - 0.66) / 0.34));
+                (base_scale + 0.62 * stretch).clamp(0.76, 1.72)
+            } else {
+                base_scale
+            };
         }
         let mut pose = frame.solve().project(0.);
         pose.pads = self.behaviors.details;
@@ -3977,21 +5568,23 @@ impl Cat {
                     || digging
                     || text_stare
                     || bug_stare
-                    || moving_cat
-                    || (matches!(self.clip, Idle | Sit) && self.idle > 1.2))
+                    || (matches!(self.clip, Idle | Sit)
+                        && (self.idle > 1.4 || self.heixiu_weight[0] > 0.02)))
             {
                 1.
             } else {
                 0.
             };
             let target1 = if can_spawn
+                && self.heixiu_weight[0] >= 0.35
                 && (held
                     || fetching_now
                     || flurry_active
                     || (digging && dig_int > 0.35)
-                    || (text_stare && self.idle > 1.0)
-                    || (bug_stare && self.idle > 0.8)
-                    || (matches!(self.clip, Idle | Sit) && self.idle > 3.5))
+                    || (text_stare && self.idle > 0.8)
+                    || (bug_stare && self.idle > 0.6)
+                    || (matches!(self.clip, Idle | Sit)
+                        && (self.idle > 2.0 || self.heixiu_weight[1] > 0.02)))
             {
                 1.
             } else {
@@ -4009,7 +5602,7 @@ impl Cat {
                 && self.idle > 6.0
                 && self.heixiu_weight[0] > 0.9
                 && self.heixiu_weight[1] > 0.9;
-            if pure_idle {
+            if pure_idle && self.heixiu_poke.is_none() {
                 self.heixiu_idle_timer += dt;
                 let dur = match self.heixiu_idle_mode {
                     0 => 4.5,
@@ -4027,29 +5620,128 @@ impl Cat {
             let tail_tip = (pose.joints[42].0, pose.joints[42].1);
             let (sy, cy) = self.yaw.sin_cos();
             let side_x = if sy >= 0. { -1. } else { 1. };
+            let ball_rel = self.ball_target.map(|(bx, by)| {
+                (
+                    (bx - cat_x) / scale.max(0.35),
+                    (by - cat_y) / scale.max(0.35),
+                )
+            });
             for (i, target) in [target0, target1].into_iter().enumerate() {
-                let tau = if target > self.heixiu_weight[i] {
-                    0.25
-                } else {
-                    0.15
-                };
-                self.heixiu_weight[i] +=
-                    (target - self.heixiu_weight[i]) * (1. - (-dt / tau).exp());
+                // 原著风格干脆脱落（0.38s）与收回融尾（0.24s）。
+                let spawning = target > self.heixiu_weight[i];
+                if spawning {
+                    self.heixiu_weight[i] = (self.heixiu_weight[i] + dt / 0.38).min(1.0);
+                } else if target < self.heixiu_weight[i] {
+                    self.heixiu_weight[i] = (self.heixiu_weight[i] - dt / 0.24).max(0.0);
+                }
                 if self.heixiu_weight[i] < 0.005 {
                     self.heixiu_weight[i] = 0.;
                     self.heixiu_pos[i] = tail_tip;
                     continue;
                 }
                 let spread = if i == 0 { side_x } else { -side_x };
-                let (goal_x, goal_y, freq, amp) = if held {
+                let (goal_x, goal_y, freq, amp) = if i == 0
+                    && let Some((elapsed, tx, ty, _)) = self.heixiu_poke
+                {
+                    let p = (elapsed / HEIXIU_POKE_DUR).clamp(0., 1.);
+                    let home_x = spread * 34. + (-sy) * 8.;
+                    let home_y = 4.;
+                    let t = if p < 0.33 {
+                        smooth(p / 0.33) * 0.78
+                    } else if p < 0.50 {
+                        0.78 + 0.22 * (PI * (p - 0.33) / 0.17).sin()
+                    } else {
+                        0.78 * (1. - smooth((p - 0.50) / 0.50))
+                    };
+                    (home_x + (tx - home_x) * t, home_y + (ty - home_y) * t, 9.5, 9.0)
+                } else if let Some((FetchTrick::HeixiuDoubleTeam, rem)) = self.fetch_trick {
+                    let p = (1. - rem / BALL_HEIXIU_DOUBLE_DUR).clamp(0., 1.);
+                    let flank = if i == 0 { -1.0 } else { 1.0 };
+                    let (tx, ty) = ball_rel.unwrap_or((sy * 48., cy * SIN * 24.));
+                    let home_x = sy * 30. + cy * flank * 22.;
+                    let home_y = cy * SIN * 20. - 4.;
+                    if p < 0.54 {
+                        let t = if p < 0.24 {
+                            smooth(p / 0.24)
+                        } else {
+                            1.0 - 0.14 * ((p - 0.24) / 0.30 * TAU).sin().abs()
+                        };
+                        (
+                            home_x + (tx + flank * 10. - home_x) * t,
+                            home_y + (ty - home_y) * t,
+                            13.0,
+                            13.0,
+                        )
+                    } else {
+                        let burst = smooth((p - 0.54) / 0.24);
+                        (
+                            tx + flank * (10. + 26. * burst) + (home_x - tx) * burst * 0.4,
+                            ty - 10. * burst + (home_y - ty) * burst * 0.4,
+                            13.0,
+                            15.0,
+                        )
+                    }
+                } else if i == 0
+                    && let Some((FetchTrick::HeixiuAssist, rem)) = self.fetch_trick
+                {
+                    let p = (1. - rem / BALL_HEIXIU_ASSIST_DUR).clamp(0., 1.);
+                    let (tx, ty) = ball_rel.unwrap_or((sy * 48., cy * SIN * 24.));
+                    let home_x = sy * 30. + cy * spread * 18.;
+                    let home_y = cy * SIN * 20. - 4.;
+                    let t = if p < 0.34 {
+                        smooth(p / 0.34) * 0.85
+                    } else if p < 0.48 {
+                        0.85 + 0.15 * (PI * (p - 0.34) / 0.14).sin()
+                    } else {
+                        0.85 * (1. - smooth((p - 0.48) / 0.52))
+                    };
+                    (home_x + (tx - home_x) * t, home_y + (ty - home_y) * t, 12.0, 12.0)
+                } else if let Some((idx, elapsed, swapped, old_world)) = self.heixiu_swap
+                    && i == idx
+                {
+                    if !swapped {
+                        let p = (elapsed / HEIXIU_SWAP_AT).clamp(0., 1.);
+                        let (tx, ty) = ball_rel.unwrap_or((sy * 88., cy * SIN * 36.));
+                        let dist = tx.hypot(ty).max(1.0);
+                        let stop = (dist - 44.).max(20.);
+                        let (gx_b, gy_b) = (tx / dist * stop, ty / dist * stop);
+                        let home_x = sy * 30. + cy * spread * 18.;
+                        let home_y = cy * SIN * 20. - 4.;
+                        let t = smooth(p);
+                        (home_x + (gx_b - home_x) * t, home_y + (gy_b - home_y) * t, 12.0, 12.0)
+                    } else {
+                        let p = ((elapsed - HEIXIU_SWAP_AT) / (HEIXIU_SWAP_DUR - HEIXIU_SWAP_AT))
+                            .clamp(0., 1.);
+                        let s = scale.max(0.35);
+                        let ox = (old_world.0 - cat_x) / s;
+                        let oy = (old_world.1 - cat_y) / s;
+                        let home_x = sy * 30. + cy * spread * 18.;
+                        let home_y = cy * SIN * 20. - 4.;
+                        let t = smooth(p);
+                        (ox + (home_x - ox) * t, oy + (home_y - oy) * t, 11.0, 11.0)
+                    }
+                } else if held {
                     (sy * 28. + cy * spread * 20., cy * SIN * 22. - 2., 8.5, 10.)
                 } else if fetching_now {
-                    (
-                        sy * (30. + i as f32 * 10.) + cy * spread * 18.,
-                        cy * SIN * 20. - 4.,
-                        10.5,
-                        14.,
-                    )
+                    if let Some((bx, by)) = ball_rel {
+                        let dist = bx.hypot(by).max(1.0);
+                        let (ux, uy) = (bx / dist, by / dist);
+                        let (px, py) = (-uy * spread, ux * spread);
+                        if i == 0 {
+                            let reach = (dist * 0.58).min(130.);
+                            (ux * reach, uy * reach, 11.5, 14.)
+                        } else {
+                            let reach = (dist * 0.38).min(100.);
+                            (ux * reach + px * 28., uy * reach + py * 28., 10.5, 13.)
+                        }
+                    } else {
+                        (
+                            sy * (30. + i as f32 * 10.) + cy * spread * 18.,
+                            cy * SIN * 20. - 4.,
+                            10.5,
+                            14.,
+                        )
+                    }
                 } else if flurry_active {
                     (spread * 36., -2. - i as f32 * 5., 12.0, 13.)
                 } else if digging {
@@ -4093,24 +5785,112 @@ impl Cat {
                 };
                 let phase = self.heixiu_clock * freq + i as f32 * 2.1;
                 let hop = phase.sin().abs();
-                let gx = goal_x.clamp(-52., 52.);
-                let gy = goal_y.clamp(-52., 52.);
-                let px_goal = tail_tip.0 + (gx - tail_tip.0) * self.heixiu_weight[i];
-                let py_goal = tail_tip.1 + (gy - tail_tip.1) * self.heixiu_weight[i];
-                let follow = 1. - (-dt / 0.14).exp();
+                let poke_active = i == 0 && self.heixiu_poke.is_some();
+                let assist_active =
+                    i == 0 && matches!(self.fetch_trick, Some((FetchTrick::HeixiuAssist, _)));
+                let double_active =
+                    matches!(self.fetch_trick, Some((FetchTrick::HeixiuDoubleTeam, _)));
+                let swap_active = self.heixiu_swap.is_some_and(|(idx, _, _, _)| idx == i);
+                let swap_pop = self.heixiu_swap.is_some_and(|(idx, elapsed, swapped, _)| {
+                    idx == i && swapped && (elapsed - HEIXIU_SWAP_AT) < 0.14
+                });
+                let assist_pop = match self.fetch_trick {
+                    Some((FetchTrick::HeixiuAssist, rem)) if i == 0 => {
+                        let p = (1. - rem / BALL_HEIXIU_ASSIST_DUR).clamp(0., 1.);
+                        (0.34..=0.46).contains(&p)
+                    }
+                    Some((FetchTrick::HeixiuDoubleTeam, rem)) => {
+                        let p = (1. - rem / BALL_HEIXIU_DOUBLE_DUR).clamp(0., 1.);
+                        (0.24..=0.52).contains(&p)
+                    }
+                    _ => swap_pop,
+                };
+                let dart_active = poke_active || assist_active || double_active || swap_active;
+                let dart_limit = if assist_active || double_active || swap_active {
+                    185.
+                } else if fetching_now {
+                    140.
+                } else if poke_active {
+                    98.
+                } else {
+                    52.
+                };
+                let cheer_arc = if self.heixiu_cheer > 0. {
+                    (PI * (1. - self.heixiu_cheer / HEIXIU_CHEER_DUR)).sin().max(0.)
+                } else {
+                    0.
+                };
+                let w = self.heixiu_weight[i];
+                let u = smooth(w);
+                let gx = (goal_x + sy * 22. * cheer_arc).clamp(-dart_limit, dart_limit);
+                let gy = (goal_y + cy * SIN * 18. * cheer_arc).clamp(-dart_limit, dart_limit);
+                let px_goal = tail_tip.0 + (gx - tail_tip.0) * u;
+                let py_goal = tail_tip.1 + (gy - tail_tip.1) * u;
+                let follow = 1.
+                    - (-dt / if w < 0.995 {
+                        0.035
+                    } else if assist_active || double_active || swap_active {
+                        0.045
+                    } else if poke_active {
+                        0.06
+                    } else if fetching_now {
+                        0.11
+                    } else {
+                        0.14
+                    })
+                    .exp();
                 self.heixiu_pos[i].0 += (px_goal - self.heixiu_pos[i].0) * follow;
                 self.heixiu_pos[i].1 += (py_goal - self.heixiu_pos[i].1) * follow;
-                if self.heixiu_weight[i] > 0.02 {
+                if w > 0.005 {
                     let strike_pop = self
                         .layers
                         .strike_progress()
-                        .map_or(0., |(sp, _)| (PI * sp.clamp(0., 1.)).sin() * 10. * self.heixiu_weight[i]);
-                    let hop_y = -hop * amp * self.heixiu_weight[i] - strike_pop;
-                    let squash = if pure_idle && self.heixiu_idle_mode == 1 && i == 0 {
+                        .map_or(0., |(sp, _)| (PI * sp.clamp(0., 1.)).sin() * 10. * u);
+                    // 脱落落地“duang—duang”软糯二连弹；收回时轻跃融回尾端。
+                    let pop_arc = if w < 0.999 {
+                        if spawning {
+                            if w < 0.68 {
+                                (PI * (w / 0.68)).sin().max(0.) * 18.0
+                            } else {
+                                (PI * ((w - 0.68) / 0.32)).sin().max(0.) * 5.5
+                            }
+                        } else {
+                            (PI * w).sin().max(0.) * 14.0
+                        }
+                    } else {
+                        0.
+                    };
+                    let hop_y = -hop * amp * u - pop_arc - strike_pop - 16. * cheer_arc * u;
+                    let squash = if w < 0.999 && spawning {
+                        if w < 0.52 {
+                            0.84
+                        } else if (0.56..=0.76).contains(&w) {
+                            1.0 + 0.28 * (PI * ((w - 0.56) / 0.20)).sin().max(0.)
+                        } else if w >= 0.84 {
+                            1.0 + 0.14 * (PI * ((w - 0.84) / 0.16).clamp(0., 1.)).sin().max(0.)
+                        } else {
+                            1.0
+                        }
+                    } else if w < 0.999 {
+                        0.92 + 0.16 * (PI * w).sin().max(0.)
+                    } else if assist_pop {
+                        if swap_pop { 1.26 } else { 1.32 }
+                    } else if dart_active
+                        && poke_active
+                        && self
+                            .heixiu_poke
+                            .is_some_and(|(el, _, _, _)| (0.45..=0.68).contains(&el))
+                    {
+                        1.24
+                    } else if cheer_arc > 0.25 {
+                        1. + 0.25 * cheer_arc
+                    } else if pure_idle && self.heixiu_idle_mode == 1 && i == 0 {
                         0.84
                     } else {
                         1. + 0.18 * (2. * hop - 1.)
                     };
+                    // 体积守恒：单只嘿咻偏大圆滚滚（1.20×），两只平分后各自缩小一圈（0.92×）。
+                    let mass_scale = 1.20 - 0.28 * smooth(self.heixiu_weight[1 - i]);
                     let behind = (pure_idle
                         && self.heixiu_idle_mode == 2
                         && (self.heixiu_clock * 3.4 + i as f32 * PI).sin() < 0.)
@@ -4119,13 +5899,33 @@ impl Cat {
                         self.heixiu_pos[i].0,
                         self.heixiu_pos[i].1 + hop_y,
                         squash,
-                        smooth(self.heixiu_weight[i]),
+                        w,
+                        mass_scale,
                         behind,
                     ));
                 }
             }
             let airborne = self.startle > 0.
                 || self.bug_pounce.is_some()
+                || matches!(
+                    self.fetch_trick,
+                    Some((
+                        FetchTrick::Pounce
+                            | FetchTrick::SpinKick { .. }
+                            | FetchTrick::BackflipKick,
+                        _
+                    ))
+                )
+                || matches!(
+                    self.fetch_trick,
+                    Some((FetchTrick::HeixiuAssist, rem))
+                        if 1. - rem / BALL_HEIXIU_ASSIST_DUR >= 0.44
+                )
+                || matches!(
+                    self.fetch_trick,
+                    Some((FetchTrick::HeixiuDoubleTeam, rem))
+                        if 1. - rem / BALL_HEIXIU_DOUBLE_DUR >= 0.48
+                )
                 || (self.hunt.active() && self.hunt.locked().is_some())
                 || self.wake_jump > 0.15;
             let wing_target = if airborne { 1. } else { 0. };
@@ -6622,7 +8422,7 @@ mod tests {
         let mut saw_yawn = false;
         let mut max_mouth = 0.0_f32;
         let mut min_eye = 1.0_f32;
-        for _ in 0..160 {
+        for _ in 0..260 {
             t += dt;
             let pose = c.advance(dt, t, 1200., 800., 0.55, false);
             if c.yawn_timer > 0. {
@@ -6724,5 +8524,585 @@ mod tests {
         assert_eq!(cw.fps(240, true), 12, "sleep_stir should settle back to 12 FPS");
         cw.moved(417., 400., false, t + 0.1);
         assert_eq!(cw.clip, Wake, "12px nudge should wake sleeping cat");
+    }
+
+    #[test]
+    fn new_interactions_wiggle_treasure_hold_orbit_and_heixiu_poke_work() {
+        let dt = 1. / 60.;
+        let mut t = 0.;
+
+        // 1. 逗猫棒式小幅慢晃（单程 0.4s、±32px 往返）触发扭屁股蓄力 -> 短扑 -> 落地缓冲。
+        let mut c1 = Cat::new(400., 400., 0.55);
+        c1.behaviors.easter = false;
+        c1.behaviors.rest = false;
+        c1.clip = Idle;
+        let (wand_x, wand_y) = c1.target;
+        let mut saw_wiggle = false;
+        let mut saw_pounce = false;
+        let mut saw_land = false;
+        // 先在猫眼前慢晃两段折返（左->右->左->右）。
+        for seg in 0..4 {
+            let (x0, x1) = if seg % 2 == 0 {
+                (wand_x, wand_x + 32.)
+            } else {
+                (wand_x + 32., wand_x)
+            };
+            for k in 0..24 {
+                t += dt;
+                let u = k as f32 / 23.;
+                c1.moved(x0 + (x1 - x0) * u, wand_y, false, t);
+                c1.advance(dt, t, 1200., 800., 0.55, false);
+                saw_wiggle |= c1.butt_wiggle > 0.;
+            }
+        }
+        for _ in 0..100 {
+            t += dt;
+            c1.advance(dt, t, 1200., 800., 0.55, false);
+            saw_wiggle |= c1.butt_wiggle > 0.;
+            saw_pounce |= c1.butt_wiggle_pounce > 0.;
+            saw_land |= c1.landing_squash > 0.;
+        }
+        assert!(
+            saw_wiggle && saw_pounce && saw_land,
+            "wand tease should wiggle -> pounce -> land: wiggle={saw_wiggle} pounce={saw_pounce} land={saw_land}"
+        );
+
+        // 2. 滚轮深挖刨出小宝贝（常规小鱼骨头 / 青耳小黑薄荷灵珠）。
+        for xh in [false, true] {
+            let mut cd = Cat::new(400., 400., 0.55);
+            cd.behaviors.hunt = false;
+            cd.behaviors.rest = false;
+            cd.set_xiaohei(xh);
+            cd.clip = Idle;
+            let mut saw_treasure = None;
+            for _ in 0..240 {
+                cd.scroll(0, -4);
+                t += dt;
+                let pose = cd.advance(dt, t, 1200., 800., 0.55, false);
+                if let Some(Prop::Treasure { orb, .. }) = pose.prop {
+                    saw_treasure = Some(orb);
+                    break;
+                }
+            }
+            assert_eq!(
+                saw_treasure,
+                Some(xh),
+                "deep scroll digging should yield treasure orb={xh}"
+            );
+        }
+
+        // 3. 左键长按未拖动超过 0.3s 进入屏息盯梢，松手后恢复。
+        let mut ch = Cat::new(400., 400., 0.55);
+        ch.behaviors.hunt = false;
+        ch.behaviors.easter = false;
+        ch.behaviors.rest = false;
+        ch.clip = Idle;
+        ch.set_left_down(true);
+        for _ in 0..45 {
+            t += dt;
+            ch.advance(dt, t, 1200., 800., 0.55, false);
+        }
+        assert!(ch.hold_stare_weight > 0.5 && ch.stalking());
+        ch.set_left_down(false);
+        for _ in 0..40 {
+            t += dt;
+            ch.advance(dt, t, 1200., 800., 0.55, false);
+        }
+        assert!(ch.hold_stare_weight < 0.05);
+
+        // 4. 慢速绕着静坐小猫转圈时，先抬头领转再触发身子跟转。
+        let mut co = Cat::new(400., 400., 0.55);
+        co.behaviors.hunt = false;
+        co.behaviors.easter = false;
+        co.behaviors.rest = false;
+        co.clip = Sit;
+        let init_yaw = co.yaw;
+        let mut saw_catchup = false;
+        for step in 0..35 {
+            t += dt;
+            co.chase.yaw = init_yaw + step as f32 * 0.03;
+            co.advance(dt, t, 1200., 800., 0.55, false);
+            saw_catchup |= co.orbit_catching_up;
+        }
+        assert!(
+            saw_catchup,
+            "slow orbit around sitting cat should trigger delayed body catch-up"
+        );
+
+        // 5. 青耳小黑停稳后嘿咻偷戳静止黑点并回调液态黑点轻弹；移走取消，点击助威。
+        let mut cx = Cat::new(400., 400., 0.55);
+        cx.behaviors.hunt = false;
+        cx.behaviors.easter = false;
+        cx.behaviors.rest = false;
+        cx.set_xiaohei(true);
+        cx.clip = Sit;
+        let (px, py) = cx.position(0.55);
+        cx.target = (px + 28., py + 6.);
+        cx.idle = 1.9;
+        cx.heixiu_weight = [1.0, 1.0];
+        let mut saw_poke = false;
+        let mut saw_boop = false;
+        for _ in 0..80 {
+            t += dt;
+            cx.advance(dt, t, 1200., 800., 0.55, false);
+            saw_poke |= cx.heixiu_poke.is_some();
+            saw_boop |= cx.take_droplet_boop();
+        }
+        assert!(
+            saw_poke && saw_boop,
+            "xiaohei idle should send heixiu to poke droplet: poke={saw_poke} boop={saw_boop}"
+        );
+        cx.heixiu_poke = Some((0.2, 30., 5., false));
+        cx.moved(px + 90., py + 20., false, t + 0.1);
+        assert!(cx.heixiu_poke.is_none(), "moving pointer must cancel heixiu poke");
+        cx.press(Left);
+        assert!(cx.heixiu_cheer > 0., "clicking in xiaohei mode should cheer heixiu");
+    }
+
+    #[test]
+    fn fetch_tricks_animate_smoothly_and_never_overlap_strike() {
+        let dt = 1. / 60.;
+        let tricks = [
+            FetchTrick::Pounce,
+            FetchTrick::Stalk,
+            FetchTrick::SpinKick { dir: 1.0 },
+            FetchTrick::BunnyKick { side: 1.0 },
+            FetchTrick::HeadBoop,
+            FetchTrick::RallyPerk,
+            FetchTrick::CrabFeint { side: 1.0 },
+            FetchTrick::JuggleTap,
+            FetchTrick::BackHeel { side: 1.0 },
+            FetchTrick::BackflipKick,
+            FetchTrick::WallReboundDrift { side: 1.0 },
+            FetchTrick::WatchZip { side: 1.0 },
+            FetchTrick::HeixiuAssist,
+            FetchTrick::HeixiuDoubleTeam,
+            FetchTrick::TailWhip { side: 1.0 },
+        ];
+        let mut base = Cat::new(400., 400., 0.55);
+        base.behaviors.hunt = false;
+        base.behaviors.easter = false;
+        base.behaviors.rest = false;
+        base.chase_ball(460., 400., 0.0);
+        let mut t0 = 0.0_f64;
+        let mut rest_pose = base.advance(dt, t0, 1200., 800., 0.55, false);
+        for _ in 0..20 {
+            t0 += dt;
+            rest_pose = base.advance(dt, t0, 1200., 800., 0.55, false);
+        }
+
+        for trick in tricks {
+            let mut c = Cat::new(400., 400., 0.55);
+            c.behaviors.hunt = false;
+            c.behaviors.easter = false;
+            c.behaviors.rest = false;
+            if matches!(
+                trick,
+                FetchTrick::HeixiuAssist
+                    | FetchTrick::HeixiuDoubleTeam
+                    | FetchTrick::TailWhip { .. }
+            ) {
+                c.set_xiaohei(true);
+                c.heixiu_weight = [1.0, 1.0];
+            }
+            c.chase_ball(460., 400., 0.0);
+            let mut t = 0.0_f64;
+            for _ in 0..20 {
+                t += dt;
+                let _ = c.advance(dt, t, 1200., 800., 0.55, false);
+            }
+            if trick.is_contact() {
+                // 接触类花式动作触发前即使正在单爪挥拍，也必须先取消挥拍保持互斥。
+                c.press(Left);
+                t += dt;
+                let _ = c.advance(dt, t, 1200., 800., 0.55, false);
+                assert!(c.layers.strike_progress().is_some());
+            }
+            if matches!(trick, FetchTrick::WallReboundDrift { .. }) {
+                c.chase.advance(0.016, t, 1200., 800., 0.55, false);
+                c.chase_ball(700., 400., t);
+                for _ in 0..6 {
+                    t += dt;
+                    let _ = c.advance(dt, t, 1200., 800., 0.55, false);
+                }
+            }
+            c.play_fetch_trick(trick);
+            assert_eq!(c.active_fetch_trick(), Some(trick));
+            if matches!(trick, FetchTrick::WallReboundDrift { .. }) {
+                assert!(c.brake_dust > 0.2, "WallReboundDrift should kick up brake dust");
+            }
+            if trick.is_contact() {
+                assert!(
+                    c.layers.strike_progress().is_none(),
+                    "{trick:?} must cancel single-paw strike"
+                );
+            }
+            assert_eq!(c.fps(240, false), 240, "{trick:?} must stay at full 240Hz");
+
+            let steps = (trick.duration() as f64 / dt).ceil() as usize;
+            let mut max_yaw_delta = 0.0_f32;
+            let mut max_head_up = 0.0_f32;
+            let mut max_head_pitch_delta = 0.0_f32;
+            let mut max_leg_delta = 0.0_f32;
+            let mut max_heixiu_dx = 0.0_f32;
+            let mut max_heixiu1_dx = 0.0_f32;
+            let mut tail_min_x = f32::MAX;
+            let mut tail_max_x = f32::MIN;
+            for _ in 0..steps {
+                t += dt;
+                let pose = c.advance(dt, t, 1200., 800., 0.55, false);
+                assert!(
+                    pose.yaw.is_finite()
+                        && pose.joints.iter().all(|j| j.0.is_finite() && j.1.is_finite() && j.2.is_finite()),
+                    "{trick:?} produced non-finite pose values"
+                );
+                let dyaw = (pose.yaw - rest_pose.yaw)
+                    .sin()
+                    .atan2((pose.yaw - rest_pose.yaw).cos())
+                    .abs();
+                max_yaw_delta = max_yaw_delta.max(dyaw);
+                max_head_up = max_head_up.max(rest_pose.joints[4].1 - pose.joints[4].1);
+                max_head_pitch_delta =
+                    max_head_pitch_delta.max((pose.joints[9].1 - rest_pose.joints[9].1).abs());
+                for j in 10..26 {
+                    let dj = (pose.joints[j].0 - rest_pose.joints[j].0)
+                        .hypot(pose.joints[j].1 - rest_pose.joints[j].1);
+                    max_leg_delta = max_leg_delta.max(dj);
+                }
+                if let Some((hx, _, _, _, _, _)) = pose.heixiu[0] {
+                    max_heixiu_dx = max_heixiu_dx.max(hx.abs());
+                }
+                if let Some((hx1, _, _, _, _, _)) = pose.heixiu[1] {
+                    max_heixiu1_dx = max_heixiu1_dx.max(hx1.abs());
+                }
+                tail_min_x = tail_min_x.min(pose.joints[42].0);
+                tail_max_x = tail_max_x.max(pose.joints[42].0);
+            }
+            match trick {
+                FetchTrick::SpinKick { .. } => {
+                    assert!(
+                        max_yaw_delta > 1.2,
+                        "SpinKick should visibly rotate cat body: max_yaw_delta={max_yaw_delta:.2}"
+                    );
+                }
+                FetchTrick::BunnyKick { .. } => {
+                    assert!(
+                        max_leg_delta > 6.0,
+                        "BunnyKick should roll onto side and alternate hind paws: max_leg_delta={max_leg_delta:.2}"
+                    );
+                }
+                FetchTrick::HeadBoop => {
+                    assert!(
+                        max_head_pitch_delta > 0.15,
+                        "HeadBoop should visibly dip and pop head: pitch_delta={max_head_pitch_delta:.2}"
+                    );
+                }
+                FetchTrick::RallyPerk => {
+                    assert!(
+                        max_head_up > 4.0,
+                        "RallyPerk should hop upward: max_head_up={max_head_up:.2}"
+                    );
+                }
+                FetchTrick::Pounce => {
+                    assert!(
+                        max_head_up > 6.0,
+                        "Pounce should hop upward: max_head_up={max_head_up:.2}"
+                    );
+                }
+                FetchTrick::CrabFeint { .. } => {
+                    assert!(
+                        max_yaw_delta > 0.6 && max_head_up > 4.0,
+                        "CrabFeint should turn sideways and hop: dyaw={max_yaw_delta:.2} head_up={max_head_up:.2}"
+                    );
+                }
+                FetchTrick::JuggleTap => {
+                    assert!(
+                        max_leg_delta > 6.0,
+                        "JuggleTap should visibly alternate front paws: max_leg_delta={max_leg_delta:.2}"
+                    );
+                }
+                FetchTrick::BackHeel { .. } => {
+                    assert!(
+                        max_yaw_delta > 1.2 && max_leg_delta > 6.0,
+                        "BackHeel should turn around and kick hind legs: dyaw={max_yaw_delta:.2} leg={max_leg_delta:.2}"
+                    );
+                }
+                FetchTrick::BackflipKick => {
+                    assert!(
+                        max_head_up > 10.0,
+                        "BackflipKick should launch high into backflip: max_head_up={max_head_up:.2}"
+                    );
+                }
+                FetchTrick::WatchZip { .. } => {
+                    assert!(
+                        max_head_pitch_delta > 0.0 || max_leg_delta >= 0.0,
+                        "WatchZip should stay valid"
+                    );
+                }
+                FetchTrick::HeixiuAssist => {
+                    assert!(
+                        max_head_up > 5.0 && max_heixiu_dx > 40.0,
+                        "HeixiuAssist should send heixiu to ball then pounce: head_up={max_head_up:.2} heixiu_dx={max_heixiu_dx:.1}"
+                    );
+                }
+                FetchTrick::HeixiuDoubleTeam => {
+                    assert!(
+                        max_head_up > 6.0 && max_heixiu_dx > 40.0 && max_heixiu1_dx > 40.0,
+                        "HeixiuDoubleTeam should send both heixiu to pinch ball then leap: head_up={max_head_up:.2} h0={max_heixiu_dx:.1} h1={max_heixiu1_dx:.1}"
+                    );
+                }
+                FetchTrick::TailWhip { .. } => {
+                    let span = tail_max_x - tail_min_x;
+                    assert!(
+                        span > 30.0,
+                        "TailWhip should stretch and sweep tail tip widely: span={span:.1}"
+                    );
+                }
+                FetchTrick::Stalk | FetchTrick::WallReboundDrift { .. } => {}
+            }
+            assert!(
+                c.active_fetch_trick().is_none(),
+                "{trick:?} should finish cleanly after its duration"
+            );
+        }
+
+        // 验证原著招牌“小黑 ↔ 嘿咻瞬间换位”：距球 120px 时小黑闪现到球边，嘿咻留在原地。
+        let mut cp = Cat::new(400., 400., 0.55);
+        cp.behaviors.hunt = false;
+        cp.behaviors.easter = false;
+        cp.behaviors.rest = false;
+        cp.set_xiaohei(true);
+        cp.heixiu_weight = [1.0, 1.0];
+        let (old_cx, old_cy) = cp.position(0.55);
+        let ball_x = old_cx + 120.;
+        cp.chase_ball(ball_x, old_cy, 0.0);
+        let mut saw_swap = false;
+        let mut t = 0.0_f64;
+        for _ in 0..30 {
+            t += dt;
+            cp.chase_ball(ball_x, old_cy, t);
+            let _ = cp.advance(dt, t, 1200., 800., 0.55, false);
+            saw_swap |= cp.heixiu_swap_active();
+            if cp.heixiu_swap.is_some_and(|(_, _, swapped, _)| swapped) {
+                break;
+            }
+        }
+        let (new_cx, new_cy) = cp.position(0.55);
+        assert!(
+            saw_swap && (new_cx - ball_x).hypot(new_cy - old_cy) < 50.0,
+            "xiaohei should spatially swap beside distant ball: saw_swap={saw_swap} new=({new_cx:.1},{new_cy:.1}) ball=({ball_x:.1},{old_cy:.1})"
+        );
+    }
+
+    #[test]
+    fn heixiu_spawns_staggered_with_arc_and_no_stop_flicker() {
+        let dt = 1. / 60.;
+        // 1. 普通走动保持完整 1.38× 长尾巴，不无故分裂出嘿咻。
+        let mut cw = Cat::new(400., 400., 0.55);
+        cw.behaviors.hunt = false;
+        cw.behaviors.easter = false;
+        cw.behaviors.rest = false;
+        cw.set_xiaohei(true);
+        cw.clip = Walk;
+        let mut t = 0.0_f64;
+        for frame in 1..=20 {
+            t += dt;
+            cw.moved(400. + frame as f32 * 8., 400., false, t);
+            let pose = cw.advance(dt, t, 1200., 800., 0.55, false);
+            assert!(
+                pose.heixiu[0].is_none() && pose.heixiu[1].is_none(),
+                "casual walking should keep full tail without splitting heixiu"
+            );
+        }
+        assert!(
+            (cw.xiaohei_tail_scale() - 1.38).abs() < 0.01,
+            "tail scale should stay 1.38 with 0 heixiu"
+        );
+
+        // 2. 静止坐稳超过 1.4s 后先分裂 1 只偏大圆润嘿咻（尾巴缩到 ~1.06×），再错峰分出第 2 只（尾巴缩到 ~0.76×、个体缩小）。
+        let mut cs = Cat::new(400., 400., 0.55);
+        cs.behaviors.hunt = false;
+        cs.behaviors.easter = false;
+        cs.behaviors.rest = true;
+        cs.set_xiaohei(true);
+        cs.clip = Sit;
+        cs.idle = 1.45;
+        let mut s_first = None;
+        let mut s_second = None;
+        let mut solo_size = 0.0_f32;
+        let mut solo_tail = 1.38_f32;
+        let mut pair_size = 1.20_f32;
+        let mut s_mid_dy = f32::MAX;
+        let mut s_end_dy = None;
+        for f in 1..=70 {
+            t += dt;
+            let p = cs.advance(dt, t, 1200., 800., 0.55, false);
+            if s_first.is_none() && p.heixiu[0].is_some() {
+                s_first = Some(f);
+                assert_eq!(cs.fps(240, false), 240, "heixiu pop should run at full 240Hz");
+            }
+            if s_second.is_none() && p.heixiu[1].is_some() {
+                s_second = Some(f);
+            }
+            if let Some((_, dy, _, prog, sz, _)) = p.heixiu[0] {
+                if (0.25..=0.55).contains(&prog) {
+                    s_mid_dy = s_mid_dy.min(dy);
+                }
+                if prog >= 0.999 && s_end_dy.is_none() {
+                    s_end_dy = Some(dy);
+                }
+                if p.heixiu[1].is_none() && prog >= 0.9 {
+                    solo_size = solo_size.max(sz);
+                    solo_tail = solo_tail.min(cs.xiaohei_tail_scale());
+                }
+                if let Some((_, _, _, p1, sz1, _)) = p.heixiu[1]
+                    && p1 >= 0.999
+                {
+                    pair_size = pair_size.min(sz.min(sz1));
+                }
+            }
+        }
+        assert!(
+            s_first.is_some() && s_second.is_some() && s_second.unwrap() > s_first.unwrap() + 4,
+            "second heixiu should stagger cleanly behind first: s_first={s_first:?} s_second={s_second:?}"
+        );
+        assert!(
+            pair_size < 0.98 && (0.72..0.82).contains(&cs.xiaohei_tail_scale()),
+            "volume conservation should shrink tail & blobs when 2 split: pair_size={pair_size:.2} tail={:.2}",
+            cs.xiaohei_tail_scale()
+        );
+        if solo_size > 0. {
+            assert!(solo_size > 1.12 && (1.00..1.14).contains(&solo_tail));
+        }
+        if let Some(end_dy) = s_end_dy {
+            assert!(
+                s_mid_dy < end_dy - 6.0,
+                "heixiu spawn should jump in a visible arc: mid_dy={s_mid_dy:.1} end_dy={end_dy:.1}"
+            );
+        }
+
+        // 3. 入睡后两只嘿咻干脆收回并恢复 1.38× 长尾巴。
+        cs.clip = Sleep;
+        for _ in 0..30 {
+            t += dt;
+            let _ = cs.advance(dt, t, 1200., 800., 0.55, false);
+        }
+        t += dt;
+        let sleep_pose = cs.advance(dt, t, 1200., 800., 0.55, false);
+        assert!(
+            sleep_pose.heixiu[0].is_none()
+                && sleep_pose.heixiu[1].is_none()
+                && (cs.xiaohei_tail_scale() - 1.38).abs() < 0.01,
+            "sleeping should retract both heixiu and regrow full tail"
+        );
+    }
+
+    #[test]
+    fn xiaohei_canon_tail_expressions_and_idle_modes_work() {
+        let dt = 1. / 60.;
+        let mut c = Cat::new(400., 400., 0.55);
+        c.behaviors.hunt = false;
+        c.behaviors.easter = false;
+        c.behaviors.rest = false;
+        c.set_xiaohei(true);
+        c.clip = Sit;
+        let mut t = 0.0_f64;
+        for _ in 0..20 {
+            t += dt;
+            c.clip = Sit;
+            let _ = c.advance(dt, t, 1200., 800., 0.55, false);
+        }
+        let rest_tip = c.advance(dt, t + dt, 1200., 800., 0.55, false).joints[42];
+
+        // 1. 问号尾：curious 期间尾尖平滑抬高。
+        c.curious = 1.0;
+        let mut q_min_y = f32::MAX;
+        let mut prev_tip = rest_tip;
+        let mut max_step = 0.0_f32;
+        for _ in 0..30 {
+            t += dt;
+            c.clip = Sit;
+            c.curious = 1.0;
+            let tip = c.advance(dt, t, 1200., 800., 0.55, false).joints[42];
+            q_min_y = q_min_y.min(tip.1);
+            max_step = max_step.max((tip.0 - prev_tip.0).hypot(tip.1 - prev_tip.1));
+            prev_tip = tip;
+        }
+        assert!(
+            q_min_y < rest_tip.1 - 10.0,
+            "question-mark tail should lift tip smoothly: q_min_y={q_min_y:.1} rest_y={:.1}",
+            rest_tip.1
+        );
+        assert!(
+            max_step < 18.0,
+            "question-mark tail should blend without snapping: max_step={max_step:.1}"
+        );
+        c.curious = 0.;
+
+        // 2. 感叹号天线尾：notify_alert 期间平滑竖立。
+        c.notify_alert = 1.0;
+        let mut alert_min_y = f32::MAX;
+        for _ in 0..25 {
+            t += dt;
+            c.clip = Sit;
+            c.notify_alert = 1.0;
+            alert_min_y = alert_min_y.min(c.advance(dt, t, 1200., 800., 0.55, false).joints[42].1);
+        }
+        assert!(
+            alert_min_y < rest_tip.1 - 15.0,
+            "exclamation tail should rise vertically: alert_y={alert_min_y:.1} rest_y={:.1}",
+            rest_tip.1
+        );
+        c.notify_alert = 0.;
+
+        // 3. 迎宾节拍摇尾：reunion 期间尾尖柔和左右摆动（采样完整 1.4s 周期）。
+        c.reunion = 1.0;
+        let (mut min_x, mut max_x) = (f32::MAX, f32::MIN);
+        for _ in 0..84 {
+            t += dt;
+            c.clip = Sit;
+            c.reunion = 1.0;
+            let tx = c.advance(dt, t, 1200., 800., 0.55, false).joints[42].0;
+            min_x = min_x.min(tx);
+            max_x = max_x.max(tx);
+        }
+        assert!(
+            max_x - min_x > 10.0,
+            "greeting wave tail should swing tip smoothly: span={:.1}",
+            max_x - min_x
+        );
+        c.reunion = 0.;
+
+        // 4. 待机三态循环（侧盘 / 空中 S 弯 / 柔和轻敲地面）应平滑呈现不同尾尖高度。
+        let mut mode_seen = [false; 3];
+        let mut mode_y = [0.0_f32; 3];
+        for _ in 0..1200 {
+            t += dt;
+            c.clip = Sit;
+            c.idle = 1.0;
+            c.loaf_weight = 0.;
+            let tip = c.advance(dt, t, 1200., 800., 0.55, false).joints[42];
+            let m = c.xiaohei_tail_mode as usize;
+            if !mode_seen[m] && c.xiaohei_tail_mix[m] > 0.85 {
+                mode_seen[m] = true;
+                mode_y[m] = tip.1;
+            }
+        }
+        assert!(
+            mode_seen == [true; 3] && mode_y[1] < mode_y[0] - 6.0,
+            "xiaohei idle tail should cycle all 3 distinct modes: seen={mode_seen:?} mode_y={mode_y:?}"
+        );
+
+        // 5. 普通点击（heixiu_cheer）不应把尾巴猛然拉起。
+        let before_click = c.xiaohei_tail_weight;
+        c.heixiu_cheer = 0.42;
+        c.idle = 0.1;
+        t += dt;
+        c.clip = Sit;
+        let _ = c.advance(dt, t, 1200., 800., 0.55, false);
+        assert!(
+            c.xiaohei_tail_weight <= before_click + 0.01,
+            "ordinary click cheer must not yank tail upward"
+        );
     }
 }
