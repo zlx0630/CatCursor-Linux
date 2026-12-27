@@ -125,6 +125,9 @@ pub enum XiaoheiMood {
     Blush,
 }
 
+/// 青耳小黑专属尾巴分身“嘿咻”参数：`(dx, dy, squash, alpha, behind)`。
+pub type Heixiu = (f32, f32, f32, f32, bool);
+
 #[derive(Clone, Copy)]
 pub struct Pose {
     pub joints: [Point; 43],
@@ -159,10 +162,14 @@ pub struct Pose {
     pub carry_note: Option<(f32, f32, bool)>,
     /// 久坐温柔提醒时浮在头顶的小茶杯气泡：Some((alpha, steam_phase))。
     pub break_tea: Option<(f32, f32)>,
+    /// 桌面通知到达瞬间头顶浮现的白边感叹号：Some((alpha, phase))。
+    pub notify_alert: Option<(f32, f32)>,
+    /// 整点轻报时浮在头顶的迷你时钟气泡：Some((alpha, phase, hour_12))。
+    pub hour_chime: Option<(f32, f32, u8)>,
     /// 深睡鼻尖呼吸小鼻涕泡或猛醒破裂水珠：Some((size_norm, pop_progress))。
     pub sleep_bubble: Option<(f32, f32)>,
-    /// 青耳小黑专属尾巴分身“嘿咻”：最多 2 颗无五官圆团（dx, dy, squash, alpha）。
-    pub heixiu: [Option<(f32, f32, f32, f32)>; 2],
+    /// 青耳小黑专属尾巴分身“嘿咻”：最多 2 颗无五官圆团。
+    pub heixiu: [Option<Heixiu>; 2],
     /// 青耳小黑弹吓或飞扑腾空时的迷你黑小翅膀：Some((flap_phase, alpha))。
     pub xiaohei_wings: Option<(f32, f32)>,
     /// 青耳小黑专属简笔表情态。

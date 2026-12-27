@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 
 use ksni::menu::{CheckmarkItem, MenuItem, RadioGroup, RadioItem, StandardItem, SubMenu};
 use ksni::{Handle, TrayMethods};
+use tiny_skia::{
+    FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform,
+};
 
 use crate::{Event, Sender, motion::Behaviors};
 
@@ -164,6 +167,171 @@ impl Tray {
     }
 }
 
+/// 按当前皮肤与暂停状态生成 HiDPI 托盘猫咪图标（ARGB32 大端序）。
+/// @param size 图标像素边长
+/// @param orange 是否为橘猫皮肤
+/// @param xiaohei 是否为青耳小黑皮肤
+/// @param paused 是否处于暂停态（闭眼且整体柔淡）
+/// @return 可直接提交给 StatusNotifierItem 的位图图标
+fn render_tray_icon(size: u32, orange: bool, xiaohei: bool, paused: bool) -> ksni::Icon {
+    let mut pixmap = Pixmap::new(size, size).unwrap();
+    let tf = Transform::from_scale(size as f32 / 32.0, size as f32 / 32.0);
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    let round_stroke = |w: f32| Stroke {
+        width: w,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Stroke::default()
+    };
+
+    let (rx, ry) = if xiaohei { (11.2, 9.2) } else { (10.6, 8.8) };
+    let head = Rect::from_xywh(16.0 - rx, 18.0 - ry, rx * 2.0, ry * 2.0)
+        .and_then(PathBuilder::from_oval);
+    let ears: Vec<_> = [
+        [(7.5, 13.5), (6.8, 3.8), (13.8, 10.2)],
+        [(24.5, 13.5), (25.2, 3.8), (18.2, 10.2)],
+    ]
+    .into_iter()
+    .filter_map(|pts| {
+        let mut pb = PathBuilder::new();
+        pb.move_to(pts[0].0, pts[0].1);
+        pb.line_to(pts[1].0, pts[1].1);
+        pb.line_to(pts[2].0, pts[2].1);
+        pb.close();
+        pb.finish()
+    })
+    .collect();
+
+    // 1. 先绘制白色贴纸描边轮廓。
+    paint.set_color_rgba8(246, 246, 243, 255);
+    let halo = round_stroke(3.4);
+    for ear in &ears {
+        pixmap.stroke_path(ear, &paint, &halo, tf, None);
+    }
+    if let Some(h) = &head {
+        pixmap.stroke_path(h, &paint, &halo, tf, None);
+    }
+
+    // 2. 填充当前皮肤毛色。
+    if orange {
+        paint.set_color_rgba8(238, 142, 53, 255);
+    } else {
+        paint.set_color_rgba8(16, 18, 20, 255);
+    }
+    for ear in &ears {
+        pixmap.fill_path(ear, &paint, FillRule::Winding, tf, None);
+    }
+    if let Some(h) = &head {
+        pixmap.fill_path(h, &paint, FillRule::Winding, tf, None);
+    }
+
+    // 3. 皮肤特征装饰：青耳小黑薄荷绿内耳 / 橘猫额头三道虎斑纹。
+    if xiaohei {
+        paint.set_color_rgba8(142, 216, 154, 255);
+        for pts in [
+            [(9.1, 12.2), (8.3, 6.2), (12.4, 10.5)],
+            [(22.9, 12.2), (23.7, 6.2), (19.6, 10.5)],
+        ] {
+            let mut pb = PathBuilder::new();
+            pb.move_to(pts[0].0, pts[0].1);
+            pb.line_to(pts[1].0, pts[1].1);
+            pb.line_to(pts[2].0, pts[2].1);
+            pb.close();
+            if let Some(p) = pb.finish() {
+                pixmap.fill_path(&p, &paint, FillRule::Winding, tf, None);
+            }
+        }
+    } else if orange {
+        paint.set_color_rgba8(180, 82, 15, 255);
+        let stripe_stroke = round_stroke(1.4);
+        for (x0, x1, y1) in [(13.5, 14.3, 13.0), (16.0, 16.0, 13.8), (18.5, 17.7, 13.0)] {
+            let mut pb = PathBuilder::new();
+            pb.move_to(x0, 9.8);
+            pb.line_to(x1, y1);
+            if let Some(p) = pb.finish() {
+                pixmap.stroke_path(&p, &paint, &stripe_stroke, tf, None);
+            }
+        }
+    }
+
+    // 4. 眼睛：暂停时画闭眼休眠弧，运行态按三套皮肤区分。
+    if paused {
+        if orange {
+            paint.set_color_rgba8(74, 31, 6, 255);
+        } else {
+            paint.set_color_rgba8(230, 236, 240, 255);
+        }
+        let lid = round_stroke(1.5);
+        for cx in [12.1_f32, 19.9_f32] {
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - 2.3, 18.2);
+            pb.quad_to(cx, 20.0, cx + 2.3, 18.2);
+            if let Some(p) = pb.finish() {
+                pixmap.stroke_path(&p, &paint, &lid, tf, None);
+            }
+        }
+    } else {
+        for cx in [12.1_f32, 19.9_f32] {
+            if xiaohei {
+                if let Some(sc) = PathBuilder::from_circle(cx, 18.2, 2.65) {
+                    paint.set_color_rgba8(250, 252, 250, 255);
+                    pixmap.fill_path(&sc, &paint, FillRule::Winding, tf, None);
+                }
+                if let Some(pup) = PathBuilder::from_circle(cx, 18.2, 1.65) {
+                    paint.set_color_rgba8(7, 8, 8, 255);
+                    pixmap.fill_path(&pup, &paint, FillRule::Winding, tf, None);
+                }
+                if let Some(hl) = PathBuilder::from_circle(cx - 0.85, 17.35, 0.65) {
+                    paint.set_color_rgba8(255, 255, 255, 255);
+                    pixmap.fill_path(&hl, &paint, FillRule::Winding, tf, None);
+                }
+            } else if orange {
+                if let Some(eye) = PathBuilder::from_circle(cx, 18.2, 2.05) {
+                    paint.set_color_rgba8(74, 31, 6, 255);
+                    pixmap.fill_path(&eye, &paint, FillRule::Winding, tf, None);
+                }
+                if let Some(hl) = PathBuilder::from_circle(cx - 0.7, 17.4, 0.7) {
+                    paint.set_color_rgba8(255, 255, 255, 255);
+                    pixmap.fill_path(&hl, &paint, FillRule::Winding, tf, None);
+                }
+            } else {
+                if let Some(iris) = PathBuilder::from_circle(cx, 18.2, 2.25) {
+                    paint.set_color_rgba8(234, 183, 60, 255);
+                    pixmap.fill_path(&iris, &paint, FillRule::Winding, tf, None);
+                }
+                if let Some(pup) = PathBuilder::from_circle(cx, 18.2, 1.2) {
+                    paint.set_color_rgba8(12, 12, 14, 255);
+                    pixmap.fill_path(&pup, &paint, FillRule::Winding, tf, None);
+                }
+                if let Some(hl) = PathBuilder::from_circle(cx - 0.65, 17.45, 0.65) {
+                    paint.set_color_rgba8(255, 255, 255, 255);
+                    pixmap.fill_path(&hl, &paint, FillRule::Winding, tf, None);
+                }
+            }
+        }
+    }
+
+    // 5. 转换为 StatusNotifierItem 要求的网络字节序 ARGB32。
+    let mut data = Vec::with_capacity((size * size * 4) as usize);
+    for px in pixmap.pixels() {
+        let c = px.demultiply();
+        let a = if paused {
+            (c.alpha() as f32 * 0.72).round() as u8
+        } else {
+            c.alpha()
+        };
+        data.extend_from_slice(&[a, c.red(), c.green(), c.blue()]);
+    }
+    ksni::Icon {
+        width: size as i32,
+        height: size as i32,
+        data,
+    }
+}
+
 impl ksni::Tray for Tray {
     const MENU_ON_ACTIVATE: bool = true;
 
@@ -174,16 +342,32 @@ impl ksni::Tray for Tray {
         "猫猫光标".into()
     }
     fn icon_name(&self) -> String {
-        "io.github.catcursor".into()
+        String::new()
+    }
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        vec![
+            render_tray_icon(32, self.settings.orange, self.settings.xiaohei, self.settings.paused),
+            render_tray_icon(64, self.settings.orange, self.settings.xiaohei, self.settings.paused),
+        ]
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
+        let coat = if self.settings.xiaohei {
+            "青耳小黑"
+        } else if self.settings.orange {
+            "橘猫"
+        } else {
+            "黑猫"
+        };
+        let title = if self.settings.paused {
+            format!("猫猫光标 · {coat}（已暂停）")
+        } else if self.stats.is_empty() {
+            format!("猫猫光标 · {coat}")
+        } else {
+            format!("猫猫光标 · {coat} · {}", self.stats)
+        };
         ksni::ToolTip {
-            title: if self.stats.is_empty() || self.settings.paused {
-                self.title()
-            } else {
-                format!("猫猫光标 · {}", self.stats)
-            },
+            title,
             ..Default::default()
         }
     }
@@ -253,7 +437,7 @@ impl ksni::Tray for Tray {
                     toggle("松手后追球", "fetch", |b| &mut b.fetch),
                     toggle("抚摸互动", "pet", |b| &mut b.pet),
                     toggle(
-                        "趣味彩蛋（生气/追蝶/喷嚏/做梦）",
+                        "趣味彩蛋（生气/追蝶/追尾/喷嚏/做梦）",
                         "easter",
                         |b| &mut b.easter,
                     ),
@@ -462,5 +646,18 @@ mod tests {
         ))
         .behaviors;
         assert!(!extra.pet && !extra.easter && extra.hunt);
+    }
+
+    #[test]
+    fn tray_icon_pixmap_reflects_coat_and_paused_state() {
+        let black = render_tray_icon(32, false, false, false);
+        let orange = render_tray_icon(32, true, false, false);
+        let xiaohei = render_tray_icon(32, false, true, false);
+        let paused = render_tray_icon(32, false, true, true);
+        assert_eq!(black.data.len(), 32 * 32 * 4);
+        assert!(black.data.chunks_exact(4).any(|p| p[0] > 0));
+        assert_ne!(black.data, orange.data);
+        assert_ne!(black.data, xiaohei.data);
+        assert_ne!(xiaohei.data, paused.data);
     }
 }

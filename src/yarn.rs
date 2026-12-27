@@ -65,7 +65,12 @@ pub struct Yarn {
     lifetime: f64,
     /// 拍击或高速弹墙瞬间的漫画短冲击线状态：(elapsed, duration, angle_rad)。
     impact: Option<(f32, f32, f32)>,
+    /// 是否使用青耳小黑配套薄荷绿配色。
+    xiaohei: bool,
     opacity: f64,
+    /// 复用渲染画布与球面遮罩，避免 240Hz 下每帧重复分配释放堆内存。
+    canvas: Option<Pixmap>,
+    mask: Option<Mask>,
 }
 
 impl Yarn {
@@ -100,8 +105,17 @@ impl Yarn {
             released: None,
             lifetime: LIFETIME,
             impact: None,
+            xiaohei: false,
             opacity: 1.0,
+            canvas: None,
+            mask: None,
         }
+    }
+
+    /// 切换青耳小黑配套的薄荷绿毛线球配色。
+    /// @param enabled 为真时渲染薄荷绿毛线球
+    pub fn set_xiaohei(&mut self, enabled: bool) {
+        self.xiaohei = enabled;
     }
 
     /// 返回当前球在屏幕上的平面速度，单位为逻辑像素/秒。
@@ -317,18 +331,18 @@ impl Yarn {
     }
 
     /// 只连结朝向相机的球面采样点，隐藏背面的缠线。
-    fn threads(&self, cx: f32, cy: f32) -> Path {
+    fn build_threads(rotation: &[[f64; 3]; 3], radius: f64, cx: f32, cy: f32) -> Path {
         let mut path = PathBuilder::new();
         for arc in THREADS.iter() {
             let mut drawing = false;
             for &[x, y, z] in arc {
-                let [u, v, w] = self.rotation.map(|[a, b, c]| a * x + b * y + c * z);
+                let [u, v, w] = rotation.map(|[a, b, c]| a * x + b * y + c * z);
                 if w * COS + v * SIN < 0.0 {
                     drawing = false;
                     continue;
                 }
-                let sx = cx + (u * self.radius) as f32;
-                let sy = cy + ((w * SIN - v * COS) * self.radius) as f32;
+                let sx = cx + (u * radius) as f32;
+                let sy = cy + ((w * SIN - v * COS) * radius) as f32;
                 if drawing {
                     path.line_to(sx, sy);
                 } else {
@@ -340,10 +354,11 @@ impl Yarn {
         path.finish().unwrap()
     }
 
-    /// 返回屏幕内逻辑左上角及物理尺寸的预乘 RGBA 图像。
-    pub fn draw(&self, dpr: u32) -> (i32, i32, Pixmap) {
+    /// 返回屏幕内逻辑左上角及物理尺寸的预乘 RGBA 图像引用（复用内部缓冲）。
+    pub fn draw(&mut self, dpr: u32) -> (i32, i32, &Pixmap) {
         // 1. 以球心为基准固定窗口大小，能容纳完全拉直的尾线，避免逐帧调整缓冲区。
         let (x, y) = self.center();
+        let screen_speed = self.speed();
         let half_w = (self.radius * 5.0).ceil() as i32 + 6;
         let half_h = (self.radius * 3.0).ceil() as i32 + 6;
         let left = x.round() as i32 - half_w;
@@ -351,7 +366,28 @@ impl Yarn {
         let (cx, cy) = ((x - left as f64) as f32, (y - top as f64) as f32);
         let r = self.radius as f32;
         let floor = cy + r * COS as f32;
-        let mut image = Pixmap::new(2 * half_w as u32 * dpr, 2 * half_h as u32 * dpr).unwrap();
+        let w = 2 * half_w as u32 * dpr;
+        let h = 2 * half_h as u32 * dpr;
+        if self
+            .canvas
+            .as_ref()
+            .is_none_or(|p| p.width() != w || p.height() != h)
+        {
+            self.canvas = Some(Pixmap::new(w, h).unwrap());
+        } else if let Some(p) = self.canvas.as_mut() {
+            p.data_mut().fill(0);
+        }
+        if self
+            .mask
+            .as_ref()
+            .is_none_or(|m| m.width() != w || m.height() != h)
+        {
+            self.mask = Some(Mask::new(w, h).unwrap());
+        } else if let Some(m) = self.mask.as_mut() {
+            m.data_mut().fill(0);
+        }
+        let image = self.canvas.as_mut().unwrap();
+        let mask = self.mask.as_mut().unwrap();
         let transform = Transform::from_scale(dpr as f32, dpr as f32);
         let mut paint = Paint {
             anti_alias: true,
@@ -431,12 +467,15 @@ impl Yarn {
                     paint.set_color_rgba8(255, 255, 255, (245.0 * alpha).round() as u8);
                     image.stroke_path(&rp, &paint, &stroke, transform, None);
                     stroke.width = (r * 0.10).max(1.2);
-                    paint.set_color_rgba8(255, 224, 102, (255.0 * alpha).round() as u8);
+                    if self.xiaohei {
+                        paint.set_color_rgba8(126, 240, 176, (255.0 * alpha).round() as u8);
+                    } else {
+                        paint.set_color_rgba8(255, 224, 102, (255.0 * alpha).round() as u8);
+                    }
                     image.stroke_path(&rp, &paint, &stroke, transform, None);
                 }
             }
         }
-        let screen_speed = self.speed();
         if screen_speed > 160.0 {
             let vx = self.velocity[0] as f32;
             let vy = (self.velocity[1] * SIN) as f32;
@@ -461,7 +500,11 @@ impl Yarn {
                 streak.quad_to(mx, my, p1x, p1y);
                 if let Some(sp) = streak.finish() {
                     stroke.width = (r * 0.11).max(1.2);
-                    paint.set_color_rgba8(255, 232, 152, (150.0 * strength).round() as u8);
+                    if self.xiaohei {
+                        paint.set_color_rgba8(170, 255, 210, (150.0 * strength).round() as u8);
+                    } else {
+                        paint.set_color_rgba8(255, 232, 152, (150.0 * strength).round() as u8);
+                    }
                     image.stroke_path(&sp, &paint, &stroke, transform, None);
                 }
             }
@@ -515,19 +558,31 @@ impl Yarn {
             paint.set_color_rgba8(246, 246, 243, 240);
             image.stroke_path(&fp, &paint, &stroke, transform, None);
             stroke.width = (r * 0.068).max(1.0);
-            paint.set_color_rgba8(224, 166, 44, 255);
+            if self.xiaohei {
+                paint.set_color_rgba8(84, 198, 136, 255);
+            } else {
+                paint.set_color_rgba8(224, 166, 44, 255);
+            }
             image.stroke_path(&fp, &paint, &stroke, transform, None);
         }
 
-        // 尾线主体、暗部折痕与顶部暖光。
-        paint.set_color_rgba8(233, 181, 58, 255);
+        // 尾线主体、暗部折痕与顶部高光。
+        if self.xiaohei {
+            paint.set_color_rgba8(104, 216, 152, 255);
+        } else {
+            paint.set_color_rgba8(233, 181, 58, 255);
+        }
         stroke.width = r * 0.135;
         image.stroke_path(&tail, &paint, &stroke, transform, None);
         if let Some(f) = &frays {
             stroke.width = (r * 0.07).max(0.9);
             image.stroke_path(f, &paint, &stroke, transform, None);
         }
-        paint.set_color_rgba8(178, 120, 18, 210);
+        if self.xiaohei {
+            paint.set_color_rgba8(44, 128, 84, 210);
+        } else {
+            paint.set_color_rgba8(178, 120, 18, 210);
+        }
         stroke.width = (r * 0.055).max(0.8);
         image.stroke_path(
             &tail,
@@ -536,7 +591,11 @@ impl Yarn {
             transform.pre_translate(0.0, 0.75),
             None,
         );
-        paint.set_color_rgba8(255, 236, 168, 155);
+        if self.xiaohei {
+            paint.set_color_rgba8(196, 252, 220, 155);
+        } else {
+            paint.set_color_rgba8(255, 236, 168, 155);
+        }
         stroke.width = (r * 0.048).max(0.7);
         image.stroke_path(
             &tail,
@@ -546,21 +605,32 @@ impl Yarn {
             None,
         );
 
+        let stops = if self.xiaohei {
+            vec![
+                GradientStop::new(0.0, Color::from_rgba8(204, 255, 224, 255)),
+                GradientStop::new(0.55, Color::from_rgba8(104, 216, 152, 255)),
+                GradientStop::new(1.0, Color::from_rgba8(46, 142, 92, 255)),
+            ]
+        } else {
+            vec![
+                GradientStop::new(0.0, Color::from_rgba8(255, 238, 174, 255)),
+                GradientStop::new(0.55, Color::from_rgba8(233, 181, 58, 255)),
+                GradientStop::new(1.0, Color::from_rgba8(184, 122, 20, 255)),
+            ]
+        };
         let sphere_shader = RadialGradient::new(
             SkiaPoint::from_xy(cx - r * 0.30, cy - r * 0.32),
             0.0,
             SkiaPoint::from_xy(cx - r * 0.30, cy - r * 0.32),
             r * 1.28,
-            vec![
-                GradientStop::new(0.0, Color::from_rgba8(255, 238, 174, 255)),
-                GradientStop::new(0.55, Color::from_rgba8(233, 181, 58, 255)),
-                GradientStop::new(1.0, Color::from_rgba8(184, 122, 20, 255)),
-            ],
+            stops,
             SpreadMode::Pad,
             Transform::identity(),
         );
         if let Some(shader) = sphere_shader {
             paint.shader = shader;
+        } else if self.xiaohei {
+            paint.set_color_rgba8(104, 216, 152, 255);
         } else {
             paint.set_color_rgba8(233, 181, 58, 255);
         }
@@ -568,49 +638,68 @@ impl Yarn {
         paint.shader = tiny_skia::Shader::SolidColor(Color::TRANSPARENT);
 
         // 5. 球面内分层绘制凹陷暗槽、主线纹与纤细高光，再补左上绒毛高光与底部反光弧。
-        let mut mask = Mask::new(image.width(), image.height()).unwrap();
         mask.fill_path(&ball, FillRule::Winding, true, transform);
-        paint.set_color_rgba8(138, 86, 10, 165);
+        if self.xiaohei {
+            paint.set_color_rgba8(34, 108, 68, 165);
+        } else {
+            paint.set_color_rgba8(138, 86, 10, 165);
+        }
         stroke.width = (r * 0.11).max(1.5);
         image.stroke_path(
-            &self.threads(cx + 0.55, cy + 0.65),
+            &Self::build_threads(&self.rotation, self.radius, cx + 0.55, cy + 0.65),
             &paint,
             &stroke,
             transform,
-            Some(&mask),
+            Some(mask),
         );
-        paint.set_color_rgba8(185, 135, 23, 255);
+        if self.xiaohei {
+            paint.set_color_rgba8(54, 156, 102, 255);
+        } else {
+            paint.set_color_rgba8(185, 135, 23, 255);
+        }
         stroke.width = (r * 0.082).max(1.2);
         image.stroke_path(
-            &self.threads(cx, cy),
+            &Self::build_threads(&self.rotation, self.radius, cx, cy),
             &paint,
             &stroke,
             transform,
-            Some(&mask),
+            Some(mask),
         );
-        paint.set_color_rgba8(255, 244, 198, 115);
+        if self.xiaohei {
+            paint.set_color_rgba8(216, 255, 232, 125);
+        } else {
+            paint.set_color_rgba8(255, 244, 198, 115);
+        }
         stroke.width = (r * 0.042).max(0.7);
         image.stroke_path(
-            &self.threads(cx - 0.45, cy - 0.45),
+            &Self::build_threads(&self.rotation, self.radius, cx - 0.45, cy - 0.45),
             &paint,
             &stroke,
             transform,
-            Some(&mask),
+            Some(mask),
         );
         if let Some(spec_rect) =
             Rect::from_xywh(cx - r * 0.58, cy - r * 0.62, r * 0.66, r * 0.42)
             && let Some(spec) = PathBuilder::from_oval(spec_rect)
         {
-            paint.set_color_rgba8(255, 248, 220, 95);
-            image.fill_path(&spec, &paint, FillRule::Winding, transform, Some(&mask));
+            if self.xiaohei {
+                paint.set_color_rgba8(228, 255, 240, 105);
+            } else {
+                paint.set_color_rgba8(255, 248, 220, 95);
+            }
+            image.fill_path(&spec, &paint, FillRule::Winding, transform, Some(mask));
         }
         let mut bounce = PathBuilder::new();
         bounce.move_to(cx - r * 0.52, cy + r * 0.64);
         bounce.quad_to(cx + r * 0.05, cy + r * 0.96, cx + r * 0.58, cy + r * 0.58);
         if let Some(bp) = bounce.finish() {
             stroke.width = (r * 0.095).max(1.3);
-            paint.set_color_rgba8(255, 226, 146, 65);
-            image.stroke_path(&bp, &paint, &stroke, transform, Some(&mask));
+            if self.xiaohei {
+                paint.set_color_rgba8(150, 244, 192, 72);
+            } else {
+                paint.set_color_rgba8(255, 226, 146, 65);
+            }
+            image.stroke_path(&bp, &paint, &stroke, transform, Some(mask));
         }
 
         // 6. 合成后统一调整预乘颜色和透明度，避免层叠处淡出不一致。
@@ -620,7 +709,7 @@ impl Yarn {
                 *channel = ((*channel as u32 * factor + 32768) >> 16) as u8;
             }
         }
-        (left, top, image)
+        (left, top, self.canvas.as_ref().unwrap())
     }
 }
 
@@ -689,8 +778,8 @@ mod tests {
         assert!((ball.rotation[0][0] - 0.3995872).abs() < 1e-6);
         assert!((ball.tail[14][0] - 297.5635219).abs() < 1e-6);
         assert!(ball.step(dt, now + Duration::from_millis(650)));
-        let (left, top, image) = ball.draw(2);
         let (x, y) = ball.center();
+        let (left, top, image) = ball.draw(2);
         let pixel = image
             .pixel(
                 ((x - left as f64) * 2.0) as u32,
@@ -764,10 +853,24 @@ mod tests {
         ball.bat(480.0, 0.0, Instant::now(), 1.5);
         assert!(ball.impact.is_some(), "bat should trigger comic impact rays");
         let (_, _, fast_img) = ball.draw(2);
+        let fast_ptr = fast_img.data().as_ptr();
         let fast_visible = fast_img.pixels().iter().filter(|p| p.alpha() > 20).count();
+        let fast_data = fast_img.data().to_vec();
         assert!(
             fast_visible > idle_opaque,
             "fast rolling yarn should draw trailing motion streaks and impact rays: fast={fast_visible} idle={idle_opaque}"
+        );
+        ball.set_xiaohei(true);
+        let (_, _, mint_img) = ball.draw(2);
+        assert_eq!(
+            fast_ptr,
+            mint_img.data().as_ptr(),
+            "consecutive draws at same dpr should reuse Pixmap buffer"
+        );
+        assert_ne!(
+            fast_data.as_slice(),
+            mint_img.data(),
+            "xiaohei mint yarn palette should differ from gold yarn"
         );
     }
 }

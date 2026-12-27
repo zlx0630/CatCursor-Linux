@@ -189,6 +189,8 @@ impl Frame {
             paw_prints: [None; 12],
             carry_note: None,
             break_tea: None,
+            notify_alert: None,
+            hour_chime: None,
             sleep_bubble: None,
             heixiu: [None; 2],
             xiaohei_wings: None,

@@ -54,6 +54,8 @@ enum Event {
     KeyTap,
     /// 剪贴板发生变更通知（不读取剪贴板内容）。
     Clipboard,
+    /// 桌面通知到达事件（不读取通知标题或正文）。
+    Notify,
     Shape(CursorShape),
     /// 锁屏状态。尚未确认时为 None，此时不接管系统箭头。
     ScreenLock(Option<bool>),
@@ -115,6 +117,8 @@ struct Fetch {
     cooldown_until: Instant,
     /// 结束追球并交回真实指针追踪的时刻。
     finish_at: Option<Instant>,
+    /// 上一次鼠标主动迎球回传的时刻（用于人猫连拍接力防抖）。
+    last_nudge: Option<Instant>,
 }
 
 struct Scene {
@@ -251,7 +255,8 @@ impl Scene {
             fetch.pending_bat = None;
             fetch.bats += 1;
             fetch.cooldown_until = now + Duration::from_millis(450);
-            if fetch.bats >= 2 {
+            let max_bats = if fetch.last_nudge.is_some() { 4 } else { 2 };
+            if fetch.bats >= max_bats {
                 fetch.finish_at = Some(now + Duration::from_millis(380));
             }
         }
@@ -315,13 +320,56 @@ impl Scene {
         match event {
             Event::Move(..) => {
                 self.cursor.moved(x, y, sample);
-                // 宽限期内吸收甩球后的手部惯性；之后明显移动指针立即取消追球。
+                // 宽限期内吸收甩球后的手部惯性；猫已拍过球后把光标迎到球边可主动拨球连拍。
+                let mut cancel_fetch = false;
+                let mut nudge_meow = false;
                 if let Some(fetch) = &mut self.fetch {
                     if now.saturating_duration_since(fetch.started) < Duration::from_millis(220) {
                         fetch.origin = (x, y);
+                    } else if fetch.bats >= 1
+                        && fetch.bats < 4
+                        && fetch
+                            .last_nudge
+                            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(280))
+                        && let Some(ball) = &mut self.yarn
+                    {
+                        let (bx, by) = ball.center();
+                        if (x - bx).hypot(y - by) <= (44.0 * scale).max(28.0) {
+                            let (tx, ty) = (
+                                self.screen.width as f64 * 0.5 - bx,
+                                self.screen.height as f64 * 0.5 - by,
+                            );
+                            let (dx, dy) = if (bx - x).hypot(by - y) > 4.0 {
+                                (bx - x, by - y)
+                            } else {
+                                (tx, ty)
+                            };
+                            let len = dx.hypot(dy).max(1.0);
+                            ball.bat(
+                                dx / len * 560.0,
+                                (dy / len * 560.0) / rig::SIN as f64,
+                                now,
+                                3.0,
+                            );
+                            fetch.origin = (x, y);
+                            fetch.started = now;
+                            fetch.pending_bat = None;
+                            fetch.finish_at = None;
+                            fetch.last_nudge = Some(now);
+                            fetch.cooldown_until = now + Duration::from_millis(240);
+                            nudge_meow = fetch.bats >= 2;
+                        } else if (x - fetch.origin.0).hypot(y - fetch.origin.1) > 45.0 {
+                            cancel_fetch = true;
+                        }
                     } else if (x - fetch.origin.0).hypot(y - fetch.origin.1) > 45.0 {
-                        self.cancel_fetch(now, true);
+                        cancel_fetch = true;
                     }
+                }
+                if cancel_fetch {
+                    self.cancel_fetch(now, true);
+                }
+                if nudge_meow {
+                    self.cat.meow();
                 }
                 let sleeping = matches!(self.cat.clip, Clip::Sleep | Clip::LieDown | Clip::Sit);
                 self.cat
@@ -377,6 +425,7 @@ impl Scene {
                             bats: 0,
                             cooldown_until: now + Duration::from_millis(160),
                             finish_at: None,
+                            last_nudge: None,
                         });
                         self.cat.chase_ball(bx as f32, by as f32, sample);
                     }
@@ -407,6 +456,7 @@ impl Scene {
             Event::Mute(muted) => self.cat.set_muted(muted, false),
             Event::KeyTap if !self.held => self.cat.key_tap(),
             Event::Clipboard if !self.held => self.cat.clipboard_changed(),
+            Event::Notify if !self.held => self.cat.desktop_notify(),
             Event::Shape(shape) => {
                 self.cursor.set_shape(shape);
                 self.cat.set_cursor_shape(shape);
@@ -493,9 +543,10 @@ impl Scene {
                 cat_y.round() as i32 - paint::ORIGIN.1,
                 image,
             )?;
-            if let Some(ball) = &self.yarn {
+            if let Some(ball) = &mut self.yarn {
+                ball.set_xiaohei(settings.xiaohei);
                 let (bx, by, image) = ball.draw(s.scale);
-                d.show(Layer::Yarn, s, bx, by, &image)?;
+                d.show(Layer::Yarn, s, bx, by, image)?;
             } else if d.visible(Layer::Yarn) {
                 d.hide(Layer::Yarn)?;
             }
@@ -597,7 +648,9 @@ fn main() -> Result<()> {
     let mut audio_playing = false;
     let mut muted = false;
     let mut mute_seen = false;
-    let mut time_period = current_time_period();
+    let init_clock = current_local_clock();
+    let mut last_hour = init_clock.map(|(h, _)| h);
+    let mut time_period = last_hour.map_or(motion::TimePeriod::Normal, time_period_for_hour);
     let mut time_checked_at = Instant::now();
     let mut events = Vec::new();
     let mut pointer_at = Instant::now();
@@ -616,9 +669,15 @@ fn main() -> Result<()> {
         let now = Instant::now();
         if now.saturating_duration_since(time_checked_at) >= Duration::from_secs(60) {
             time_checked_at = now;
-            time_period = current_time_period();
-            if let Some(state) = &mut scene {
-                state.cat.set_time_period(time_period);
+            if let Some((h, m)) = current_local_clock() {
+                time_period = time_period_for_hour(h);
+                if let Some(state) = &mut scene {
+                    state.cat.set_time_period(time_period);
+                    if last_hour.is_some_and(|prev| prev != h) && m <= 2 {
+                        state.cat.trigger_hour_chime(h);
+                    }
+                }
+                last_hour = Some(h);
             }
         }
         if !wayland && now >= pointer_at {
@@ -772,20 +831,27 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// 读取本机当前小时判定时段轻仪式（清晨 05–10、午后 13–15、深夜 23–05）。
-fn current_time_period() -> motion::TimePeriod {
-    std::process::Command::new("date")
-        .arg("+%H")
+/// 读取本机当前时分 `(hour, minute)`，用于时段轻仪式与整点轻报时。
+fn current_local_clock() -> Option<(u32, u32)> {
+    let out = std::process::Command::new("date")
+        .arg("+%H %M")
         .output()
-        .ok()
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .map_or(motion::TimePeriod::Normal, |h| match h {
-            5..10 => motion::TimePeriod::Morning,
-            13..15 => motion::TimePeriod::Afternoon,
-            23..=24 | 0..5 => motion::TimePeriod::Night,
-            _ => motion::TimePeriod::Normal,
-        })
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let mut parts = text.split_whitespace();
+    let h = parts.next()?.parse::<u32>().ok()?;
+    let m = parts.next()?.parse::<u32>().ok()?;
+    Some((h, m))
+}
+
+/// 根据当前小时判定时段轻仪式（清晨 05–10、午后 13–15、深夜 23–05）。
+fn time_period_for_hour(h: u32) -> motion::TimePeriod {
+    match h {
+        5..10 => motion::TimePeriod::Morning,
+        13..15 => motion::TimePeriod::Afternoon,
+        23..=24 | 0..5 => motion::TimePeriod::Night,
+        _ => motion::TimePeriod::Normal,
+    }
 }
 
 #[cfg(test)]
@@ -1169,5 +1235,46 @@ mod tests {
             scene.tick(dt, 0.78, cancel_at + Duration::from_millis(550));
             assert!(scene.yarn.is_none(), "{action} ball should finish fading");
         }
+    }
+
+    #[test]
+    fn pointer_nudge_extends_yarn_fetch_rally() {
+        let screen = Screen {
+            x: 0,
+            y: 0,
+            width: 1400,
+            height: 900,
+            scale: 1,
+            hz: 60,
+        };
+        let start = Instant::now();
+        let dt = 1. / 60.;
+        let mut scene = Scene::new(
+            screen,
+            (300., 350.),
+            0.78,
+            motion::Behaviors::default(),
+            start,
+        );
+        let release = toss_yarn(&mut scene, start, 12.0);
+        let mut now = release;
+        for i in 1..=220 {
+            now = release + Duration::from_secs_f64(i as f64 * dt);
+            scene.tick(dt, 0.78, now);
+            if scene.fetch.as_ref().is_some_and(|f| f.bats >= 1) {
+                break;
+            }
+        }
+        assert!(scene.fetch.as_ref().is_some_and(|f| f.bats >= 1));
+        let (bx, by) = scene.yarn.as_ref().unwrap().center();
+        scene.pointer = (bx + 12.0, by);
+        scene.input(Event::Move(scene.pointer.0, scene.pointer.1), 0.78, now);
+        assert!(
+            scene
+                .fetch
+                .as_ref()
+                .is_some_and(|f| f.last_nudge.is_some() && f.pending_bat.is_none()),
+            "moving cursor onto rolling ball after first bat should nudge, clear stale pending_bat, and extend rally"
+        );
     }
 }

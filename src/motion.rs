@@ -40,6 +40,21 @@ const BREAK_REMIND_DUR: f32 = 14.0;
 /// 湿脚印 / 土脚印在地面留存并渐淡消失的时长（秒）及同屏最大显示槽位。
 const PAW_PRINT_LIFE: f32 = 1.50;
 const PAW_PRINT_SLOTS: usize = 12;
+/// 离开超过 5 分钟回来动鼠标触发“久别重逢”欢喜迎驾。
+const REUNION_GAP_SECS: f32 = 300.0;
+const REUNION_DUR: f32 = 1.45;
+/// 桌面通知到达感叹号与整点轻报时小圆钟持续时长（秒）。
+const NOTIFY_ALERT_DUR: f32 = 1.35;
+const HOUR_CHIME_DUR: f32 = 2.0;
+/// 睡前真实小猫“原地踩窝转半圈”再趴下的持续时长（秒）。
+const NESTLE_CIRCLE_DUR: f32 = 1.05;
+/// 睡前/午后偶发打大哈欠、落地缓冲、奔跑后喘气平复与熟睡浅扰动参数。
+const YAWN_DUR: f32 = 1.25;
+const YAWN_COOLDOWN: f32 = 30.0;
+const LANDING_SQUASH_DUR: f32 = 0.18;
+const POST_SPRINT_DUR: f32 = 1.45;
+const SLEEP_STIR_DUR: f32 = 0.62;
+const SLEEP_WAKE_THRESHOLD: f32 = 8.5;
 
 /// 托盘分别控制六种行为，关闭后仍保留原有的追赶和输入响应。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -467,6 +482,7 @@ enum EdgeKind {
     None,
     Left,
     Right,
+    Top,
     Bottom,
 }
 
@@ -554,6 +570,26 @@ impl EdgePerch {
                     frame.ears[i] += 0.24 * w;
                 }
                 frame.tail[3] += 0.26 * (t * 1.8).sin() * w;
+            }
+            EdgeKind::Top => {
+                // 扒在屏幕顶边往下张望：压低前胸、前爪扣沿、低头垂眼并慢晃尾巴。
+                frame.chest.1 -= 4.0 * w;
+                frame.chest.2 += 5.5 * w;
+                frame.head.1 -= 4.2 * w;
+                frame.head.2 += 6.0 * w;
+                frame.angles.1 += 0.34 * w;
+                frame.angles.0 += 0.16 * (t * 0.95).sin() * w;
+                frame.face[4] = (frame.face[4] - 0.55 * w).clamp(-1., 1.);
+                for i in 0..2 {
+                    frame.paws[i].1 += 3.0 * w;
+                    frame.paws[i].2 += 11.5 * w;
+                    frame.curl[i] = frame.curl[i].max(0.42 * w);
+                }
+                for i in [0, 2] {
+                    frame.ears[i] += 0.18 * w;
+                }
+                frame.tail[0] -= 0.26 * w;
+                frame.tail[3] += 0.34 * (t * 1.5).sin() * w;
             }
             EdgeKind::None => {}
         }
@@ -651,9 +687,35 @@ pub struct Cat {
     heixiu_pos: [(f32, f32); 2],
     wing_alpha: f32,
     wing_phase: f32,
-    /// 青耳小黑空间能力环状态。
+    /// 青耳小黑空间能力环状态与闲置嘿咻互动模式（0=常规蹦跳, 1=叠罗汉, 2=绕圈追逐）。
     space_ring: Option<(f32, f32)>,
     space_ring_cooldown: f32,
+    heixiu_idle_mode: u8,
+    heixiu_idle_timer: f32,
+    /// 久别重逢迎驾、桌面通知提醒与整点轻报时状态。
+    reunion_pending: bool,
+    reunion: f32,
+    notify_alert: f32,
+    chime_pending: Option<u8>,
+    chime_timer: f32,
+    chime_hour: u8,
+    /// 睡前踩窝转半圈状态与全速奔跑舒展权重。
+    nestle_armed: bool,
+    nestle_circle: f32,
+    nestle_dir: f32,
+    sprint_weight: f32,
+    /// 睡前打大哈欠、跳跃落地缓冲、跑后喘息平复与熟睡浅扰动状态。
+    yawn_timer: f32,
+    yawn_cooldown: f32,
+    yawn_armed: bool,
+    yawn_count: u8,
+    landing_squash: f32,
+    landing_strength: f32,
+    sprint_stamina: f32,
+    post_sprint: f32,
+    post_sprint_intensity: f32,
+    sleep_stir: f32,
+    sleep_stir_ear: usize,
     /// 揣手手（面包猫）的混合权重与局部摆动时钟。
     loaf_weight: f32,
     loaf_clock: f32,
@@ -840,6 +902,29 @@ impl Cat {
             wing_phase: 0.,
             space_ring: None,
             space_ring_cooldown: 0.,
+            heixiu_idle_mode: 0,
+            heixiu_idle_timer: 0.,
+            reunion_pending: false,
+            reunion: 0.,
+            notify_alert: 0.,
+            chime_pending: None,
+            chime_timer: 0.,
+            chime_hour: 12,
+            nestle_armed: false,
+            nestle_circle: 0.,
+            nestle_dir: 1.,
+            sprint_weight: 0.,
+            yawn_timer: 0.,
+            yawn_cooldown: 0.,
+            yawn_armed: false,
+            yawn_count: 0,
+            landing_squash: 0.,
+            landing_strength: 0.,
+            sprint_stamina: 0.,
+            post_sprint: 0.,
+            post_sprint_intensity: 0.,
+            sleep_stir: 0.,
+            sleep_stir_ear: 0,
             loaf_weight: 0.,
             loaf_clock: 0.,
             shake_fur: 0.,
@@ -1045,6 +1130,32 @@ impl Cat {
     pub fn trigger_dust_sneeze(&mut self) {
         self.sneeze_timer = DUST_SNEEZE_DUR;
         self.shake_cooldown = 8.0;
+    }
+
+    /// 收到桌面通知到达事件（不读取通知内容）：转动单只雷达耳并在清醒时头顶弹出感叹号。
+    pub fn desktop_notify(&mut self) {
+        if self.lock_mode || matches!(self.clip, Spin | Loading) {
+            return;
+        }
+        self.details.trigger_radar_ear();
+        if self.clip != Sleep {
+            self.curious = 0.;
+            self.pending_curious = false;
+            self.notify_alert = NOTIFY_ALERT_DUR;
+        }
+    }
+
+    /// 挂起一次整点轻报时，等待清醒空闲瞬间抬头轻“喵”并展示迷你小圆钟。
+    /// @param hour_24 24 小时制整点小时
+    pub fn trigger_hour_chime(&mut self, hour_24: u32) {
+        if self.lock_mode {
+            return;
+        }
+        let h12 = match hour_24 % 12 {
+            0 => 12,
+            h => h as u8,
+        };
+        self.chime_pending = Some(h12);
     }
 
     /// 收到无键码敲击节奏脉冲：轻颤耳朵与尾尖打拍子，并刷新活跃计时。
@@ -1364,6 +1475,7 @@ impl Cat {
     /// @param now 单调时钟秒数
     pub fn chase_ball(&mut self, x: f32, y: f32, now: f64) {
         self.fetching = true;
+        self.yawn_timer = 0.;
         self.easter.cancel();
         self.ball_target = Some((x, y));
         self.idle = 0.;
@@ -1374,7 +1486,14 @@ impl Cat {
         }
     }
 
-    /// 结束追球并恢复追踪最近一次记录的真实指针位置。
+    /// 触发一次跳跃落地缓冲压缩。
+    /// @param strength 冲击强度（0.4..=1.0）
+    fn trigger_landing(&mut self, strength: f32) {
+        self.landing_squash = LANDING_SQUASH_DUR;
+        self.landing_strength = strength.clamp(0.4, 1.0);
+    }
+
+    /// 退出追球并恢复追踪最近一次记录的真实指针位置。
     /// @param now 单调时钟秒数
     pub fn end_fetch(&mut self, now: f64) {
         if std::mem::take(&mut self.fetching) {
@@ -1440,6 +1559,14 @@ impl Cat {
             return;
         }
         let distance = (x - self.anchor.0).hypot(y - self.anchor.1);
+        if !self.lock_mode
+            && !self.fetching
+            && !pressed
+            && distance > 12.
+            && self.work_idle_gap >= REUNION_GAP_SECS
+        {
+            self.reunion_pending = true;
+        }
         if !pressed
             && !self.fetching
             && !matches!(self.clip, Sleep | LieDown | Spin)
@@ -1452,15 +1579,20 @@ impl Cat {
         }
         if distance > 12. {
             self.break_remind = 0.;
+            self.nestle_circle = 0.;
         }
         if distance > 40. {
+            self.nestle_armed = true;
+            self.yawn_armed = true;
+            self.yawn_timer = 0.;
             self.cat_stretch = 0.;
             self.post_stretch_shake = false;
             self.sneeze_timer = 0.;
         }
         let threshold = match self.clip {
             Sit if self.lock_mode => 0.,
-            Sleep | LieDown => 5.,
+            Sleep => SLEEP_WAKE_THRESHOLD,
+            LieDown => 5.,
             Sit | Idle => 4.5,
             _ => 2.5,
         };
@@ -1502,9 +1634,18 @@ impl Cat {
         {
             self.grumpy = 0.;
         }
+        if !pressed && self.clip == Sleep && distance > 1.8 && distance <= threshold {
+            if self.sleep_stir <= 0.15 {
+                self.sleep_stir = SLEEP_STIR_DUR;
+                self.sleep_stir_ear ^= 1;
+            }
+            return;
+        }
         if !pressed && distance <= threshold {
             return;
         }
+        self.yawn_timer = 0.;
+        self.sleep_stir = 0.;
         self.easter.cancel();
         self.moved_this_frame = true;
         self.idle = 0.;
@@ -1539,6 +1680,7 @@ impl Cat {
         if self.clip == Spin {
             return;
         }
+        self.yawn_timer = 0.;
         self.easter.cancel();
         self.idle = 0.;
         if matches!(self.clip, Sleep | LieDown | Wake | Loading) {
@@ -1552,6 +1694,7 @@ impl Cat {
     pub fn press(&mut self, paw: Clip) {
         self.work_idle_gap = 0.;
         self.break_remind = 0.;
+        self.yawn_timer = 0.;
         self.cat_stretch = 0.;
         self.post_stretch_shake = false;
         self.sneeze_timer = 0.;
@@ -1704,6 +1847,8 @@ impl Cat {
             self.wing_alpha = 0.;
             self.space_ring = None;
             self.space_ring_cooldown = 0.;
+            self.heixiu_idle_mode = 0;
+            self.heixiu_idle_timer = 0.;
         }
         self.xiaohei = enabled;
     }
@@ -1725,11 +1870,15 @@ impl Cat {
     pub fn grab(&mut self, height: f64, dy: f64) {
         self.work_idle_gap = 0.;
         self.break_remind = 0.;
+        self.yawn_timer = 0.;
         self.cat_stretch = 0.;
         self.post_stretch_shake = false;
         self.sneeze_timer = 0.;
         self.carry_note = 0.;
         self.carry_toss = 0.;
+        self.reunion = 0.;
+        self.chime_timer = 0.;
+        self.nestle_circle = 0.;
         self.easter.cancel();
         self.bug_pounce = None;
         self.pending_curious = false;
@@ -1757,6 +1906,7 @@ impl Cat {
             self.scroll_react.push(x, y, true);
             return;
         }
+        self.yawn_timer = 0.;
         self.cat_stretch = 0.;
         self.post_stretch_shake = false;
         self.sneeze_timer = 0.;
@@ -1772,6 +1922,7 @@ impl Cat {
     /// 低占用选项只限制活动帧率，睡眠总是优先降帧。
     pub fn fps(&self, hz: u32, limited: bool) -> u32 {
         let limit = match self.clip {
+            Sleep if self.sleep_stir > 0. => 30,
             Sleep => 12,
             Sit | Idle
                 if self.idle > 0.45
@@ -1804,6 +1955,14 @@ impl Cat {
                     && self.heixiu_weight[1] <= 0.02
                     && self.wing_alpha <= 0.02
                     && self.space_ring.is_none()
+                    && self.reunion <= 0.
+                    && self.notify_alert <= 0.
+                    && self.chime_timer <= 0.
+                    && self.nestle_circle <= 0.
+                    && self.yawn_timer <= 0.
+                    && self.landing_squash <= 0.
+                    && self.post_sprint <= 0.
+                    && !self.details.slow_blink_active()
                     && self.paw_trail.is_empty()
                     && !self.details.radar_active()
                     && self.vibe_weight <= 0.01
@@ -2016,6 +2175,48 @@ impl Cat {
         if self.carry_toss > 0. {
             self.carry_toss = (self.carry_toss - dt).max(0.);
         }
+        if self.reunion_pending
+            && !held
+            && !self.fetching
+            && !self.lock_mode
+            && matches!(self.clip, Idle | Sit)
+        {
+            self.reunion_pending = false;
+            self.reunion = REUNION_DUR;
+            self.cat_stretch = 0.;
+            self.post_stretch_shake = false;
+            self.layers.meow();
+        }
+        let prev_reunion = self.reunion;
+        self.reunion = (self.reunion - dt).max(0.);
+        if prev_reunion > 0.
+            && self.reunion > 0.
+            && !held
+            && !self.fetching
+            && matches!(self.clip, Idle | Sit)
+        {
+            let prev_p = 1. - prev_reunion / REUNION_DUR;
+            let p = 1. - self.reunion / REUNION_DUR;
+            if (prev_p < 0.36 && p >= 0.36) || (prev_p < 0.72 && p >= 0.72) {
+                self.trigger_landing(0.75);
+            }
+        }
+        self.notify_alert = (self.notify_alert - dt).max(0.);
+        if let Some(h12) = self.chime_pending
+            && !held
+            && !self.fetching
+            && !self.lock_mode
+            && matches!(self.clip, Idle | Sit)
+            && self.idle > 0.35
+            && self.startle <= 0.
+            && self.reunion <= 0.
+        {
+            self.chime_pending = None;
+            self.chime_timer = HOUR_CHIME_DUR;
+            self.chime_hour = h12;
+            self.layers.meow();
+        }
+        self.chime_timer = (self.chime_timer - dt).max(0.);
         if !self.lock_mode && self.clip != Loading {
             self.work_idle_gap += dt;
             if self.work_idle_gap >= BREAK_IDLE_RESET_SECS || matches!(self.clip, Sleep) {
@@ -2068,6 +2269,17 @@ impl Cat {
             self.afternoon_roll_clock = 0.;
         }
         self.shake_cooldown = (self.shake_cooldown - dt).max(0.);
+        self.yawn_cooldown = (self.yawn_cooldown - dt).max(0.);
+        if held || self.fetching || !matches!(self.clip, Idle | Sit) {
+            self.yawn_timer = 0.;
+        } else {
+            self.yawn_timer = (self.yawn_timer - dt).max(0.);
+        }
+        if held || self.fetching || matches!(self.clip, Sleep | LieDown | Spin) {
+            self.landing_squash = 0.;
+        } else if self.landing_squash > 0. {
+            self.landing_squash = (self.landing_squash - dt).max(0.);
+        }
         self.startle_cooldown = (self.startle_cooldown - dt).max(0.);
         self.curious_cooldown = (self.curious_cooldown - dt).max(0.);
         self.post_startle_curious = (self.post_startle_curious - dt).max(0.);
@@ -2079,6 +2291,9 @@ impl Cat {
             self.startle = 0.;
         } else if self.startle > 0. {
             self.startle = (self.startle - dt).max(0.);
+            if self.startle == 0. {
+                self.trigger_landing(0.95);
+            }
         }
         if held || self.fetching || self.clip == Spin {
             self.bug_pounce = None;
@@ -2087,6 +2302,7 @@ impl Cat {
             if *t >= BUG_POUNCE_DUR {
                 self.bug_pounce = None;
                 self.clearance_sync = true;
+                self.trigger_landing(1.0);
                 if !self.lock_mode {
                     self.afterglow_lick = 0.55;
                 }
@@ -2395,6 +2611,9 @@ impl Cat {
                 && !self.play.active()
                 && (room || self.hunt.active()),
         );
+        if !landed && self.hunt.landed() {
+            self.trigger_landing(1.0);
+        }
         if !landed && self.hunt.missed() {
             self.play.miss(now);
         }
@@ -2447,6 +2666,7 @@ impl Cat {
                 && free
                 && !busy_interact
                 && !self.play.active()
+                && self.yawn_timer <= 0.
                 && self.clip == Sit,
             dt,
         );
@@ -2490,6 +2710,41 @@ impl Cat {
                         self.switch(Idle, if done { 0.1 } else { 0.14 });
                     }
                     Sit if !self.lock_mode
+                        && self.behaviors.rest
+                        && self.yawn_armed
+                        && self.yawn_timer <= 0.
+                        && self.yawn_cooldown <= 0.
+                        && !grooming
+                        && !easter_busy
+                        && !busy_interact
+                        && self.idle > 1.85
+                        && self.edge_perch.weight < 0.25
+                        && self.vibe_weight < 0.25
+                        && self.post_dig_shake <= 0.
+                        && self.cat_stretch <= 0.
+                        && self.sneeze_timer <= 0.
+                        && self.shake_fur <= 0.
+                        && self.reunion <= 0.
+                        && self.nestle_circle <= 0.
+                        && self.carry_note <= 0.
+                        && self.break_remind <= 0.
+                        && self.notify_alert <= 0.
+                        && self.chime_timer <= 0.
+                        && !self.pet.coaxing()
+                        && !self.layers.meowing()
+                        && !self.layers.busy() =>
+                    {
+                        self.yawn_armed = false;
+                        self.yawn_count = self.yawn_count.wrapping_add(1);
+                        if self.night_mode
+                            || self.time_period == TimePeriod::Afternoon
+                            || self.yawn_count.is_multiple_of(2)
+                        {
+                            self.yawn_timer = YAWN_DUR;
+                            self.yawn_cooldown = YAWN_COOLDOWN;
+                        }
+                    }
+                    Sit if !self.lock_mode
                         && !self.play.active()
                         && self.idle
                             > if self.behaviors.rest {
@@ -2509,22 +2764,30 @@ impl Cat {
                         && self.sneeze_timer <= 0.
                         && self.carry_note <= 0.
                         && self.break_remind <= 0.
+                        && self.nestle_circle <= 0.
+                        && self.yawn_timer <= 0.
                         && !self.pet.coaxing() =>
                     {
-                        self.switch(LieDown, 0.12)
+                        if self.behaviors.rest && self.nestle_armed {
+                            self.nestle_armed = false;
+                            self.nestle_circle = NESTLE_CIRCLE_DUR;
+                            self.nestle_dir = -self.nestle_dir;
+                        } else {
+                            self.switch(LieDown, 0.12);
+                        }
                     }
                     LieDown if done => self.switch(Sleep, 0.05),
                     Wake if self.fast_wake && self.phase >= RISE_AT => self.switch(Idle, 0.18),
                     Wake if done => {
                         let calm = !self.fast_wake;
                         self.switch(Idle, 0.05);
-                        if calm && !self.lock_mode {
+                        if calm && !self.lock_mode && !self.reunion_pending {
                             self.cat_stretch = CAT_STRETCH_DUR;
                             self.post_stretch_shake = self.shake_cooldown <= 0.;
                             if self.time_period == TimePeriod::Morning && !self.morning_greeted {
                                 self.post_stretch_greet = true;
                             }
-                        } else if calm && self.shake_cooldown <= 0. {
+                        } else if calm && self.shake_cooldown <= 0. && !self.reunion_pending {
                             self.trigger_shake_fur();
                         }
                     }
@@ -2654,6 +2917,38 @@ impl Cat {
         if prop.is_none() {
             prop = interact_prop;
         }
+        if self.sprint_weight > 0.45 && self.clip == Run {
+            self.sprint_stamina = (self.sprint_stamina + dt).min(2.5);
+        } else if matches!(self.clip, Walk | Run) && move_speed > 90. {
+            self.sprint_stamina = (self.sprint_stamina - dt * 0.25).max(0.);
+        } else if self.sprint_stamina >= 0.55
+            && !held
+            && !self.fetching
+            && !self.lock_mode
+            && matches!(self.clip, Idle | Sit)
+            && move_speed < 45.
+        {
+            self.post_sprint = POST_SPRINT_DUR;
+            self.post_sprint_intensity = ((self.sprint_stamina - 0.35) / 1.2).clamp(0.45, 1.0);
+            self.sprint_stamina = 0.;
+        } else if matches!(self.clip, Sleep | LieDown | Spin) || held || self.fetching {
+            self.sprint_stamina = 0.;
+        }
+        if held
+            || self.fetching
+            || matches!(self.clip, Sleep | LieDown | Spin)
+            || (self.clip == Run && move_speed > 120.)
+        {
+            self.post_sprint = 0.;
+        } else if self.post_sprint > 0. {
+            self.post_sprint = (self.post_sprint - dt).max(0.);
+        }
+        let breath_boost = if self.post_sprint > 0. && matches!(self.clip, Idle | Sit) {
+            smooth((self.post_sprint / POST_SPRINT_DUR).min(1.)) * self.post_sprint_intensity
+        } else {
+            0.
+        };
+        self.details.set_breath_boost(breath_boost);
         self.details.apply(
             &mut frame,
             &self.chase,
@@ -2729,11 +3024,18 @@ impl Cat {
             && self.startle <= 0.
             && self.shake_fur <= 0.
             && self.curious <= 0.
+            && self.reunion <= 0.
+            && self.cat_stretch <= 0.
+            && self.nestle_circle <= 0.
+            && self.yawn_timer <= 0.
+            && self.notify_alert <= 0.
         {
             let (px, py) = self.target;
             let (cx, cy) = self.position(scale);
             if height - py < 56. || height - cy < 62. {
                 EdgeKind::Bottom
+            } else if py < 48. || cy < 58. {
+                EdgeKind::Top
             } else if px < 48. || cx < 56. {
                 EdgeKind::Left
             } else if width - px < 48. || width - cx < 56. {
@@ -2956,6 +3258,7 @@ impl Cat {
             && !self.play.active()
             && !self.scroll_react.active()
             && self.startle <= 0.
+            && self.yawn_timer <= 0.
             && self.flurry <= 0.
             && self.edge_perch.kind == EdgeKind::None
             && self.vibe_weight < 0.05
@@ -2987,6 +3290,11 @@ impl Cat {
             && self.cat_stretch <= 0.
             && self.sneeze_timer <= 0.
             && self.break_remind <= 0.
+            && self.nestle_circle <= 0.
+            && self.yawn_timer <= 0.
+            && self.reunion <= 0.
+            && self.chime_timer <= 0.
+            && self.notify_alert <= 0.
             && !self.pet.coaxing()
             && self.curious <= 0.
             && !self.play.active();
@@ -3164,6 +3472,27 @@ impl Cat {
                 frame.tail[0] += 0.28 * speed_norm;
                 frame.tail[1] -= 0.72 * lean;
                 frame.tail[3] -= 0.95 * lean;
+            }
+            let sprinting = self.clip == Run && move_speed > 205.;
+            let sp_target = if sprinting { 1. } else { 0. };
+            let sp_tau = if sprinting { 0.22 } else { 0.14 };
+            self.sprint_weight += (sp_target - self.sprint_weight) * (1. - (-dt / sp_tau).exp());
+            if self.sprint_weight < 0.005 {
+                self.sprint_weight = 0.;
+            }
+            if self.sprint_weight > 0.02 {
+                let sw = smooth(self.sprint_weight);
+                let gallop = (self.phase * TAU).sin();
+                frame.pitch += 0.09 * gallop * sw;
+                frame.head.2 += 3.2 * sw;
+                frame.pelvis.2 -= 2.4 * sw;
+                frame.tail[0] -= 0.22 * sw;
+                frame.tail[2] -= 0.18 * sw;
+            }
+        } else {
+            self.sprint_weight *= (-dt / 0.12).exp();
+            if self.sprint_weight < 0.005 {
+                self.sprint_weight = 0.;
             }
         }
         // 高速 180° 急折返甩尾漂移：外倾压耳 + 尾扫平衡 + 强力扬尘。
@@ -3354,6 +3683,148 @@ impl Cat {
             frame.tail[3] +=
                 (0.28 + 0.35 * push_speed) * (now as f32 * (7.0 + 6.0 * push_speed)).sin();
         }
+        // 久别重逢迎驾：仅在静止站/坐姿连蹦两下、竖尾摇晃、冒珊瑚粉爱心。
+        if self.reunion > 0.
+            && !held
+            && !self.fetching
+            && !self.lock_mode
+            && self.cat_stretch <= 0.
+            && matches!(self.clip, Idle | Sit)
+        {
+            let p = 1. - self.reunion / REUNION_DUR;
+            let env = smooth(p / 0.14) * (1. - smooth((p - 0.78) / 0.22));
+            let hop = if p < 0.72 {
+                (p / 0.72 * 2. * PI).sin().max(0.)
+            } else {
+                0.
+            };
+            frame.root.1 += 15.0 * hop;
+            frame.tail[0] += 0.72 * env;
+            frame.tail[2] += 0.55 * env;
+            frame.tail[3] += 0.45 * (p * TAU * 3.0).sin() * env;
+            frame.ears[0] += 0.24 * env;
+            frame.ears[2] += 0.24 * env;
+            frame.face[1] = frame.face[1].max(0.88 * env);
+            frame.face[6] = frame.face[6].max(0.95 * env);
+        }
+        // 桌面通知到达瞬间：双耳猛竖警觉抬头转向开阔/通知侧并弹出感叹号。
+        let mut pose_notify_alert = None;
+        if self.notify_alert > 0. && !held && !matches!(self.clip, Sleep | Spin) {
+            let p = 1. - self.notify_alert / NOTIFY_ALERT_DUR;
+            let w = smooth(p / 0.14) * (1. - smooth((p - 0.72) / 0.28));
+            let alert_dir = if self.chase.x > width * 0.55 {
+                -1.0_f32
+            } else {
+                1.0_f32
+            };
+            frame.ears[0] += 0.34 * w;
+            frame.ears[2] += 0.34 * w;
+            frame.angles.0 += 0.36 * alert_dir * w;
+            frame.angles.1 -= 0.14 * w;
+            frame.pupil = frame.pupil.max(0.95 * w);
+            pose_notify_alert = (w > 0.02).then_some((w, p));
+        }
+        // 整点轻报时：抬头挺胸轻“喵”摇尾并展示迷你时钟。
+        let mut pose_hour_chime = None;
+        if self.chime_timer > 0. && !held && !self.fetching && matches!(self.clip, Idle | Sit) {
+            let p = 1. - self.chime_timer / HOUR_CHIME_DUR;
+            let w = smooth(p / 0.16) * (1. - smooth((p - 0.76) / 0.24));
+            frame.chest.1 += 2.2 * w;
+            frame.angles.1 -= 0.16 * w;
+            frame.tail[0] += 0.40 * w;
+            frame.tail[3] += 0.50 * (p * TAU * 2.0).sin() * w;
+            pose_hour_chime = (w > 0.02).then_some((w, p, self.chime_hour));
+        }
+        // 睡前真实小猫原地踩窝转半圈，收尾时无缝衔接躺下。
+        if self.nestle_circle > 0. && !held && !self.fetching && self.clip == Sit {
+            let prev_p = 1. - self.nestle_circle / NESTLE_CIRCLE_DUR;
+            self.nestle_circle = (self.nestle_circle - dt).max(0.);
+            let p = 1. - self.nestle_circle / NESTLE_CIRCLE_DUR;
+            let d_ang = self.nestle_dir * 3.8 * (smooth(p) - smooth(prev_p));
+            self.yaw = (self.yaw + d_ang).sin().atan2((self.yaw + d_ang).cos());
+            self.chase.yaw = self.yaw;
+            frame.yaw += d_ang;
+            let w = smooth(p / 0.16) * (1. - smooth((p - 0.80) / 0.20));
+            let step = p * TAU * 2.5;
+            frame.chest.1 -= 4.2 * w;
+            frame.head.1 -= 3.5 * w;
+            frame.angles.1 += 0.24 * w;
+            frame.angles.0 += 0.28 * self.nestle_dir * w;
+            frame.paws[0].1 += 6.5 * step.sin().max(0.) * w;
+            frame.paws[1].1 += 6.5 * (-step.sin()).max(0.) * w;
+            frame.curl[0] = frame.curl[0].max(0.35 * w);
+            frame.curl[1] = frame.curl[1].max(0.35 * w);
+            frame.paws[2].1 += 3.5 * (-step.sin()).max(0.) * w;
+            frame.paws[3].1 += 3.5 * step.sin().max(0.) * w;
+            frame.tail[0] -= 0.15 * w;
+            frame.tail[1] += 0.45 * self.nestle_dir * w;
+            frame.tail[3] += 0.55 * self.nestle_dir * w;
+            frame.face[0] *= 1. - 0.35 * w;
+            if self.nestle_circle == 0. {
+                self.switch(LieDown, 0.14);
+            }
+        } else if self.clip != Sit {
+            self.nestle_circle = 0.;
+        }
+        // 睡前/午后打大哈欠：微仰头、大张嘴、眯眼、双耳轻撇，收嘴时轻吧唧一下。
+        if self.yawn_timer > 0. && !held && !self.fetching && matches!(self.clip, Idle | Sit) {
+            let p = 1. - self.yawn_timer / YAWN_DUR;
+            let yw = smooth(p / 0.24) * (1. - smooth((p - 0.68) / 0.32));
+            let smack = smooth((p - 0.78) / 0.06) * (1. - smooth((p - 0.87) / 0.08));
+            frame.angles.1 -= 0.34 * yw;
+            frame.head.1 += 2.8 * yw;
+            frame.chest.1 += 1.4 * yw;
+            frame.face[10] = frame.face[10].max((1.12 * yw).max(0.28 * smack));
+            frame.face[0] *= 1. - 0.92 * yw;
+            frame.face[1] = frame.face[1].max(0.75 * yw);
+            frame.ears[0] -= 0.30 * yw;
+            frame.ears[2] -= 0.30 * yw;
+            frame.ears[1] += 0.40 * yw;
+            frame.ears[3] += 0.40 * yw;
+            frame.tail[3] += 0.28 * yw;
+        }
+        // 跳跃落地缓冲：前肩微沉吃住重量并带一点弹性回弹，尾尖顺势轻扬。
+        if self.landing_squash > 0.
+            && !held
+            && !self.fetching
+            && matches!(self.clip, Idle | Sit | Walk | Run)
+        {
+            let p = 1. - self.landing_squash / LANDING_SQUASH_DUR;
+            let compress =
+                smooth(p / 0.22) * (1. - smooth((p - 0.26) / 0.74)) * self.landing_strength;
+            let rebound =
+                0.15 * (PI * ((p - 0.55) / 0.45).clamp(0., 1.)).sin() * self.landing_strength;
+            frame.squash *= 1. - 0.14 * compress + 0.03 * rebound;
+            frame.chest.1 -= 4.8 * compress;
+            frame.head.1 -= 2.8 * compress;
+            frame.pelvis.1 -= 2.2 * compress;
+            frame.angles.1 += 0.10 * compress;
+            frame.tail[0] += 0.26 * compress;
+            frame.tail[2] += 0.22 * compress;
+        }
+        // 奔跑急停后的喘息平复：尾尖轻甩两下、双耳慢慢放松回常态（呼吸加深已在 details.rs 统一驱动）。
+        if self.post_sprint > 0. && !held && !self.fetching && matches!(self.clip, Idle | Sit) {
+            let p = 1. - self.post_sprint / POST_SPRINT_DUR;
+            let pw = smooth(p / 0.12) * (1. - p) * self.post_sprint_intensity;
+            frame.tail[3] += 0.48 * (p * TAU * 1.8).sin() * pw;
+            frame.ears[0] -= 0.14 * pw;
+            frame.ears[2] -= 0.14 * pw;
+            frame.ears[1] += 0.14 * pw;
+            frame.ears[3] += 0.14 * pw;
+        }
+        // 熟睡浅扰动：身子不动，只轻抽单耳并慢甩一下尾尖。
+        if self.clip == Sleep && self.sleep_stir > 0. {
+            let p = 1. - self.sleep_stir / SLEEP_STIR_DUR;
+            let w = smooth(p / 0.16) * (1. - smooth((p - 0.62) / 0.38));
+            let ear = self.sleep_stir_ear;
+            let flick = (p * TAU * 2.0).sin() * 0.18;
+            frame.ears[2 * ear] -= (0.36 + flick) * w;
+            frame.ears[2 * ear + 1] += (0.58 + flick) * w;
+            frame.tail[3] += 0.55 * (PI * p).sin() * w;
+            self.sleep_stir = (self.sleep_stir - dt).max(0.);
+        } else if self.clip != Sleep {
+            self.sleep_stir = 0.;
+        }
         self.apply_play(&mut frame);
         if self.xiaohei {
             frame.tail_scale = 1.38;
@@ -3384,7 +3855,13 @@ impl Cat {
         pose.run_dust = if self.drift > 0.02 {
             Some(((1. - self.drift / 0.42) * TAU * 1.6, 1.0))
         } else if self.clip == Run && move_speed > 130. {
-            Some((self.phase * TAU, ((move_speed - 130.) / 180.).clamp(0.35, 1.0)))
+            let base = ((move_speed - 130.) / 180.).clamp(0.35, 1.0);
+            let boost = if self.sprint_weight > 0.35 {
+                ((self.sprint_weight - 0.35) / 0.65) * 0.25
+            } else {
+                0.
+            };
+            Some((self.phase * TAU, (base + boost).min(1.0)))
         } else if self.brake_dust > 0.02 {
             Some((
                 (1. - self.brake_dust / 0.32) * TAU,
@@ -3480,6 +3957,8 @@ impl Cat {
                 let alpha = smooth(self.break_clock / 0.40) * smooth(self.break_remind / 0.60);
                 (alpha.clamp(0., 1.), self.break_clock)
             });
+        pose.notify_alert = pose_notify_alert;
+        pose.hour_chime = pose_hour_chime;
         // 青耳小黑专属：全交互“嘿咻”陪玩、腾空迷你黑翅膀、MTJJ 表情与空间环。
         if self.xiaohei && !self.lock_mode {
             let can_spawn = self.startle <= 0.
@@ -3519,6 +3998,32 @@ impl Cat {
                 0.
             };
             self.heixiu_clock += dt;
+            let pure_idle = !held
+                && !fetching_now
+                && !digging
+                && !flurry_active
+                && !text_stare
+                && !bug_stare
+                && !moving_cat
+                && matches!(self.clip, Idle | Sit)
+                && self.idle > 6.0
+                && self.heixiu_weight[0] > 0.9
+                && self.heixiu_weight[1] > 0.9;
+            if pure_idle {
+                self.heixiu_idle_timer += dt;
+                let dur = match self.heixiu_idle_mode {
+                    0 => 4.5,
+                    1 => 3.8,
+                    _ => 4.2,
+                };
+                if self.heixiu_idle_timer >= dur {
+                    self.heixiu_idle_timer = 0.;
+                    self.heixiu_idle_mode = (self.heixiu_idle_mode + 1) % 3;
+                }
+            } else {
+                self.heixiu_idle_mode = 0;
+                self.heixiu_idle_timer = 0.;
+            }
             let tail_tip = (pose.joints[42].0, pose.joints[42].1);
             let (sy, cy) = self.yaw.sin_cos();
             let side_x = if sy >= 0. { -1. } else { 1. };
@@ -3566,6 +4071,22 @@ impl Cat {
                         7.4,
                         12.,
                     )
+                } else if pure_idle && self.heixiu_idle_mode == 1 {
+                    // 叠罗汉：底部嘿咻坐稳微扁，顶部嘿咻轻晃叠在上面。
+                    if i == 0 {
+                        (side_x * 36., 5., 2.8, 1.5)
+                    } else {
+                        (
+                            side_x * 36. + (self.heixiu_clock * 5.2).sin() * 2.8,
+                            -7.0,
+                            5.2,
+                            2.2,
+                        )
+                    }
+                } else if pure_idle && self.heixiu_idle_mode == 2 {
+                    // 绕圈追逐：两颗嘿咻一前一后绕小黑欢快转圈。
+                    let ang = self.heixiu_clock * 3.4 + i as f32 * PI;
+                    (ang.cos() * 42., ang.sin() * 14. + 2., 8.2, 8.5)
                 } else {
                     let dist = 34. + i as f32 * 22.;
                     (spread * dist + (-sy) * 8., 4. - i as f32 * 6., 4.2, 9.)
@@ -3585,12 +4106,21 @@ impl Cat {
                         .strike_progress()
                         .map_or(0., |(sp, _)| (PI * sp.clamp(0., 1.)).sin() * 10. * self.heixiu_weight[i]);
                     let hop_y = -hop * amp * self.heixiu_weight[i] - strike_pop;
-                    let squash = 1. + 0.18 * (2. * hop - 1.);
+                    let squash = if pure_idle && self.heixiu_idle_mode == 1 && i == 0 {
+                        0.84
+                    } else {
+                        1. + 0.18 * (2. * hop - 1.)
+                    };
+                    let behind = (pure_idle
+                        && self.heixiu_idle_mode == 2
+                        && (self.heixiu_clock * 3.4 + i as f32 * PI).sin() < 0.)
+                        || (moving_cat && goal_y < -4.);
                     pose.heixiu[i] = Some((
                         self.heixiu_pos[i].0,
                         self.heixiu_pos[i].1 + hop_y,
                         squash,
                         smooth(self.heixiu_weight[i]),
+                        behind,
                     ));
                 }
             }
@@ -5906,5 +6436,293 @@ mod tests {
             c4.advance(dt, t, 1200., 800., 0.55, false);
         }
         assert!(c4.turn_rate.abs() > 0.5, "fast turning run should build turn_rate: {}", c4.turn_rate);
+    }
+
+    #[test]
+    fn reunion_notify_chime_and_heixiu_idle_play_work() {
+        let dt = 1. / 60.;
+        let mut c = Cat::new(400., 400., 0.55);
+        c.behaviors.rest = false;
+        c.behaviors.hunt = false;
+        c.behaviors.easter = false;
+        c.set_xiaohei(true);
+        let mut t = 0.;
+        for _ in 0..60 {
+            t += dt;
+            c.advance(dt, t, 1200., 800., 0.55, false);
+        }
+
+        // 1. 离开超过 5 分钟回来动鼠标触发久别重逢，且醒来时不与伸大懒腰打架。
+        c.clip = Wake;
+        c.phase = 0.99;
+        c.fast_wake = false;
+        c.work_idle_gap = REUNION_GAP_SECS + 10.0;
+        c.moved(440., 420., false, t);
+        assert!(c.reunion_pending, "moving after 5 min idle should queue reunion");
+        t += dt;
+        let _wake_end = c.advance(dt, t, 1200., 800., 0.55, false);
+        assert_eq!(c.cat_stretch, 0., "reunion should skip wake stretch");
+        t += dt;
+        let _wake_end = c.advance(dt, t, 1200., 800., 0.55, false);
+        assert_eq!(c.cat_stretch, 0., "reunion should skip wake stretch");
+        let mut saw_reunion = false;
+        for _ in 0..45 {
+            t += dt;
+            let rp = c.advance(dt, t, 1200., 800., 0.55, false);
+            if c.reunion > 0. && rp.face[6] > 0. {
+                saw_reunion = true;
+                break;
+            }
+        }
+        assert!(
+            saw_reunion && c.cat_stretch == 0.,
+            "reunion should take priority over wake stretch and pop hearts: clip={:?} pending={} reunion={} stretch={}",
+            c.clip,
+            c.reunion_pending,
+            c.reunion,
+            c.cat_stretch
+        );
+
+        // 2. 桌面通知触发感叹号气泡。
+        c.desktop_notify();
+        t += dt;
+        let mut saw_alert = false;
+        for _ in 0..10 {
+            t += dt;
+            saw_alert |= c.advance(dt, t, 1200., 800., 0.55, false).notify_alert.is_some();
+        }
+        assert!(saw_alert, "desktop_notify should emit notify_alert");
+
+        // 3. 整点轻报时在清醒空闲时触发小圆钟。
+        c.reunion = 0.;
+        c.idle = 1.0;
+        c.clip = Idle;
+        c.trigger_hour_chime(15);
+        let mut saw_chime = None;
+        for _ in 0..15 {
+            t += dt;
+            if let Some(ch) = c.advance(dt, t, 1200., 800., 0.55, false).hour_chime {
+                saw_chime = Some(ch);
+            }
+        }
+        assert!(
+            matches!(saw_chime, Some((_, _, 3))),
+            "15:00 chime should point clock hand to 3: {saw_chime:?}"
+        );
+
+        // 4. 青耳小黑纯待机超过 6s 后应轮换叠罗汉与绕圈追逐模式。
+        c.chime_timer = 0.;
+        c.notify_alert = 0.;
+        c.idle = 7.0;
+        c.heixiu_weight = [1.0, 1.0];
+        let mut modes = [false; 3];
+        let mut saw_behind = false;
+        let mut saw_front = false;
+        for _ in 0..800 {
+            t += dt;
+            c.clip = Idle;
+            c.idle = 7.0;
+            let pose = c.advance(dt, t, 1200., 800., 0.55, false);
+            modes[c.heixiu_idle_mode as usize] = true;
+            if c.heixiu_idle_mode == 2 {
+                for &(.., behind) in pose.heixiu.iter().flatten() {
+                    if behind {
+                        saw_behind = true;
+                    } else {
+                        saw_front = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            modes[1] && modes[2] && saw_behind && saw_front,
+            "heixiu idle play should cycle stack/orbit with front/back layering: modes={modes:?} behind={saw_behind} front={saw_front}"
+        );
+    }
+
+    #[test]
+    fn realistic_nestle_top_edge_and_sprint_work() {
+        let dt = 1. / 60.;
+        // 1. 睡前踩窝转半圈后再衔接躺下。
+        let mut c = Cat::new(400., 400., 0.55);
+        c.behaviors.hunt = false;
+        c.behaviors.easter = false;
+        c.behaviors.pet = false;
+        c.behaviors.rest = true;
+        c.nestle_armed = true;
+        c.clip = Sit;
+        c.idle = 3.2;
+        let start_yaw = c.yaw;
+        let mut saw_nestle = false;
+        let mut saw_lie = false;
+        let mut max_yaw_delta = 0.0_f32;
+        let mut loaf_dropped = false;
+        c.loaf_weight = 0.9;
+        let mut t = 0.;
+        for _ in 0..450 {
+            t += dt;
+            c.advance(dt, t, 1200., 800., 0.55, false);
+            if c.nestle_circle > 0. {
+                saw_nestle = true;
+                loaf_dropped |= c.loaf_weight < 0.85;
+                let dy = (c.yaw - start_yaw).sin().atan2((c.yaw - start_yaw).cos()).abs();
+                max_yaw_delta = max_yaw_delta.max(dy);
+            }
+            if matches!(c.clip, LieDown | Sleep) {
+                saw_lie = true;
+                break;
+            }
+        }
+        assert!(
+            saw_nestle && loaf_dropped && max_yaw_delta > 0.5 && saw_lie,
+            "nestle={saw_nestle} loaf_dropped={loaf_dropped} dy={max_yaw_delta:.2} lie={saw_lie} clip={:?} idle={:.2}",
+            c.clip,
+            c.idle
+        );
+
+        // 2. 鼠标停靠屏幕顶边触发扒顶向下张望。
+        let mut c2 = Cat::new(400., 22., 0.55);
+        c2.behaviors.hunt = false;
+        c2.behaviors.easter = false;
+        c2.behaviors.rest = false;
+        for _ in 0..80 {
+            t += dt;
+            c2.advance(dt, t, 1200., 800., 0.55, false);
+        }
+        assert_eq!(c2.edge_perch.kind, EdgeKind::Top);
+        assert!(c2.edge_perch.weight > 0.5);
+
+        // 3. 持续全速冲刺应累积 sprint_weight。
+        let mut c3 = Cat::new(100., 400., 0.55);
+        c3.behaviors.hunt = false;
+        c3.behaviors.easter = false;
+        c3.behaviors.rest = false;
+        for i in 0..45 {
+            t += dt;
+            c3.moved(100. + i as f32 * 24., 400., false, t);
+            c3.advance(dt, t, 1400., 800., 0.55, false);
+        }
+        assert!(c3.sprint_weight > 0.35, "sustained fast run should raise sprint_weight: {}", c3.sprint_weight);
+    }
+
+    #[test]
+    fn realistic_yawn_landing_post_sprint_and_sleep_stir_work() {
+        let dt = 1. / 60.;
+        let mut t = 0.;
+
+        // 1. 午后坐稳（且已活动过一次）先打大哈欠张嘴眯眼，再进入趴下流程。
+        let mut c = Cat::new(400., 400., 0.55);
+        c.behaviors.hunt = false;
+        c.behaviors.easter = false;
+        c.behaviors.rest = true;
+        c.time_period = TimePeriod::Afternoon;
+        c.yawn_armed = true;
+        c.clip = Sit;
+        c.idle = 1.75;
+        let mut saw_yawn = false;
+        let mut max_mouth = 0.0_f32;
+        let mut min_eye = 1.0_f32;
+        for _ in 0..160 {
+            t += dt;
+            let pose = c.advance(dt, t, 1200., 800., 0.55, false);
+            if c.yawn_timer > 0. {
+                saw_yawn = true;
+                max_mouth = max_mouth.max(pose.face[10]);
+                min_eye = min_eye.min(pose.face[0]);
+            }
+        }
+        assert!(
+            saw_yawn && max_mouth > 0.9 && min_eye < 0.25,
+            "expected afternoon yawn: saw={saw_yawn} mouth={max_mouth:.2} min_eye={min_eye:.2}"
+        );
+
+        // 2. 弹吓跳跃与小瓢虫飞扑落地后应触发 landing_squash 缓冲。
+        let mut cs = Cat::new(400., 400., 0.55);
+        cs.behaviors.hunt = false;
+        cs.behaviors.easter = false;
+        cs.behaviors.rest = false;
+        cs.clip = Idle;
+        cs.startle = 0.03;
+        let mut saw_startle_land = false;
+        for _ in 0..10 {
+            t += dt;
+            cs.advance(dt, t, 1200., 800., 0.55, false);
+            saw_startle_land |= cs.landing_squash > 0.;
+        }
+        assert!(saw_startle_land, "startle finish should trigger landing squash");
+
+        let mut cp = Cat::new(400., 400., 0.55);
+        cp.behaviors.hunt = false;
+        cp.behaviors.easter = false;
+        cp.behaviors.rest = false;
+        cp.clip = Idle;
+        cp.bug_pounce = Some((BUG_POUNCE_DUR - 0.02, Some((400., 400.))));
+        let mut saw_pounce_land = false;
+        for _ in 0..6 {
+            t += dt;
+            cp.advance(dt, t, 1200., 800., 0.55, false);
+            saw_pounce_land |= cp.landing_squash > 0.;
+        }
+        assert!(saw_pounce_land, "bug pounce finish should trigger landing squash");
+
+        // 3. 持续全速奔跑停稳后触发 post_sprint 喘息平复。
+        let mut cr = Cat::new(100., 400., 0.55);
+        cr.behaviors.hunt = false;
+        cr.behaviors.easter = false;
+        cr.behaviors.rest = false;
+        for i in 0..55 {
+            t += dt;
+            cr.moved(100. + i as f32 * 22., 400., false, t);
+            cr.advance(dt, t, 1600., 800., 0.55, false);
+        }
+        assert!(
+            cr.sprint_stamina >= 0.4,
+            "sustained sprint should build stamina: {:.2}",
+            cr.sprint_stamina
+        );
+        let mut saw_post_sprint = false;
+        for _ in 0..120 {
+            t += dt;
+            cr.advance(dt, t, 1600., 800., 0.55, false);
+            if cr.post_sprint > 0. {
+                saw_post_sprint = true;
+                break;
+            }
+        }
+        assert!(
+            saw_post_sprint,
+            "stopping after long sprint should trigger post_sprint settle (stamina={:.2} clip={:?})",
+            cr.sprint_stamina,
+            cr.clip
+        );
+
+        // 4. 熟睡中极轻微动静（5px）只抽耳甩尾不吵醒，稍大位移（12px）正常醒来。
+        let mut cw = Cat::new(400., 400., 0.55);
+        cw.behaviors.hunt = false;
+        cw.behaviors.easter = false;
+        cw.behaviors.rest = false;
+        for _ in 0..260 {
+            t += dt;
+            cw.advance(dt, t, 1200., 800., 0.55, false);
+        }
+        assert_eq!(cw.clip, Sleep);
+        assert_eq!(cw.fps(240, true), 12);
+        let base_pose = cw.advance(dt, t + dt, 1200., 800., 0.55, false);
+        cw.moved(405., 400., false, t + 0.1);
+        assert_eq!(cw.clip, Sleep, "tiny 5px nudge should not wake sleeping cat");
+        assert!(cw.sleep_stir > 0., "tiny 5px nudge should trigger sleep_stir");
+        assert_eq!(cw.fps(240, true), 30, "sleep_stir should temporarily run at 30 FPS");
+        let mut max_ear_delta = 0.0_f32;
+        for _ in 0..50 {
+            t += dt;
+            let p = cw.advance(dt, t, 1200., 800., 0.55, false);
+            max_ear_delta = max_ear_delta
+                .max((p.shape[5] - base_pose.shape[5]).abs())
+                .max((p.shape[7] - base_pose.shape[7]).abs());
+        }
+        assert!(max_ear_delta > 0.25, "sleep_stir should twitch ear: {max_ear_delta:.2}");
+        assert_eq!(cw.fps(240, true), 12, "sleep_stir should settle back to 12 FPS");
+        cw.moved(417., 400., false, t + 0.1);
+        assert_eq!(cw.clip, Wake, "12px nudge should wake sleeping cat");
     }
 }

@@ -1,6 +1,7 @@
 //! 以屏幕空间胶囊体连接骨骼，按像素深度决定四肢、尾巴和头部的遮挡。
-use crate::rig::{COS, PawPrint, PawPrintKind, Point, Pose, Prop, SIN, XiaoheiMood};
+use crate::rig::{COS, Heixiu, PawPrint, PawPrintKind, Point, Pose, Prop, SIN, XiaoheiMood};
 use std::f32::consts::TAU;
+use std::sync::LazyLock;
 use tiny_skia::{
     FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform,
 };
@@ -28,6 +29,29 @@ const EMPTY: Pixel = Pixel {
     part: 0,
     stripe: 0.,
 };
+
+static STAR_PATH: LazyLock<Path> = LazyLock::new(|| {
+    let mut star = PathBuilder::new();
+    star.move_to(0., -1.);
+    for i in 1..10 {
+        let (sin, cos) = (TAU * i as f32 / 10.).sin_cos();
+        let r = if i % 2 == 0 { 1. } else { 0.52 };
+        star.line_to(r * sin, -r * cos);
+    }
+    star.close();
+    star.finish().unwrap()
+});
+
+static HEART_PATH: LazyLock<Path> = LazyLock::new(|| {
+    let mut heart = PathBuilder::new();
+    heart.move_to(0., 1.);
+    heart.cubic_to(-1.5, -0.05, -1.15, -1.15, -0.5, -1.05);
+    heart.cubic_to(-0.2, -1., 0., -0.75, 0., -0.5);
+    heart.cubic_to(0., -0.75, 0.2, -1., 0.5, -1.05);
+    heart.cubic_to(1.15, -1.15, 1.5, -0.05, 0., 1.);
+    heart.close();
+    heart.finish().unwrap()
+});
 
 /// 按原版平滑曲线进入或退出特效，避免相位回绕时闪烁。
 fn smooth(t: f32, start: f32, end: f32) -> f32 {
@@ -71,7 +95,8 @@ impl Renderer {
     fn bone(&mut self, part: u8, a: Point, b: Point, r: f32, end: f32, striped: bool) {
         let s = self.scale;
         let n = self.image.width() as usize;
-        let margin = r.max(end) + 5. * s + 1.;
+        let dpr = n as f32 / SIDE as f32;
+        let margin = r.max(end) + (5. * s).max(4.2 * dpr) + 1.;
         let softness = if part == 5 { 0.6 } else { 2.6 } * s;
         let x0 = ((a.0.min(b.0) - margin) as usize).min(n);
         let x1 = ((a.0.max(b.0) + margin).ceil() as usize).min(n);
@@ -232,7 +257,8 @@ impl Renderer {
         let r = ((a + c) * 0.5).sqrt();
         let head = j[4];
         let n = self.image.width() as usize;
-        let margin = 5. * self.scale + 1.;
+        let dpr = n as f32 / SIDE as f32;
+        let margin = (5. * self.scale).max(4.2 * dpr) + 1.;
         let x0 = ((head.0 - a.sqrt() - margin) as usize).min(n);
         let x1 = ((head.0 + a.sqrt() + margin) as usize).min(n);
         let y0 = ((head.1 - c.sqrt() - margin) as usize).min(n);
@@ -284,7 +310,10 @@ impl Renderer {
         let root_h = pose.shape[2].max(0.);
         let air = (root_h / 28.0).clamp(0., 1.);
         let scale = pose.shape[9] * (1. - 0.24 * air);
-        let mut paint = Paint::default();
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
         paint.set_color_rgba8(0, 0, 0, (5.4 * pose.shape[8] * (1. - 0.45 * air)) as u8);
         for layer in 0..8 {
             let mut path = PathBuilder::new();
@@ -327,37 +356,51 @@ impl Renderer {
         }
     }
 
-    /// 合成预乘透明像素，异色的细边只出现在不同肢体的交界处。
+    /// 合成预乘透明像素，异色的细边只出现在不同肢体的交界处并随深度差平滑过渡。
     fn shade(&mut self) {
         let n = self.image.width() as usize;
+        let dpr = n as f32 / SIDE as f32;
         let [left, top, right, bottom] = self.bounds;
         let data = self.image.data_mut();
         let fur = if self.orange { 0xee8e35 } else { 0x050505 };
-        let rim = if self.orange { 0xb4520f } else { 0x414141 };
-        let outline = 3.1 * self.scale;
+        let rim = if self.orange {
+            0xb4520f
+        } else if self.xiaohei {
+            0x222926
+        } else {
+            0x2a2d32
+        };
+        let outline = (3.1 * self.scale).max(2.35 * dpr);
+        let aa = (0.65 * dpr).max(0.55);
         for y in top..bottom {
             for x in left..right {
                 let i = y * n + x;
                 let p = self.pixels[i];
-                let alpha = (outline - p.distance + 0.5).clamp(0., 1.);
+                let alpha = ((outline - p.distance) / aa + 0.5).clamp(0., 1.);
                 if alpha == 0. {
                     continue;
                 }
-                let edge = p.part != 0
+                let depth_diff = (p.depth - self.pixels[i.saturating_sub(n)].depth).abs();
+                let seam = p.part != 0
                     && p.part != HEAD
                     && p.part != 5
-                    && (p.depth - self.pixels[i.saturating_sub(n)].depth).abs() > 6. * self.scale
                     && (self.pixels[i.saturating_sub(1)].part != p.part
-                        || self.pixels[i.saturating_sub(n)].part != p.part)
-                    && p.distance < -1.;
-                let color = if edge { rim } else { fur };
-                let mix = (0.5 - p.distance).clamp(0., 1.);
+                        || self.pixels[i.saturating_sub(n)].part != p.part);
+                let rim_w = if seam {
+                    smooth(depth_diff, 6. * self.scale, 11. * self.scale)
+                        * smooth(-p.distance, 1.0, 2.2)
+                } else {
+                    0.
+                };
+                let mix = ((-p.distance) / aa + 0.5).clamp(0., 1.);
                 let dst = &mut data[4 * i..4 * i + 4];
                 let old = dst[3] as f32;
                 let out_a = (255. * alpha + old * (1. - alpha)).round().min(255.);
                 for (channel, shift) in [16, 8, 0].into_iter().enumerate() {
                     let a = ((WHITE >> shift) & 255) as f32;
-                    let mut b = ((color >> shift) & 255) as f32;
+                    let fur_c = ((fur >> shift) & 255) as f32;
+                    let rim_c = ((rim >> shift) & 255) as f32;
+                    let mut b = fur_c + (rim_c - fur_c) * rim_w;
                     if p.stripe > 0. {
                         b += (((STRIPE >> shift) & 255) as f32 - b) * p.stripe;
                     }
@@ -503,6 +546,9 @@ impl Renderer {
         if pose.face[15] > 0.01 {
             self.purr(&j, pose.face[15], pose.face[14]);
         }
+        if pose.heixiu.iter().any(Option::is_some) {
+            self.heixiu(&pose.heixiu, true, dpr);
+        }
         self.shade();
         if self.orange {
             self.bands(&j, spine, radii, up);
@@ -513,7 +559,7 @@ impl Renderer {
             self.xiaohei_inner_ears(&j);
         }
         if pose.heixiu.iter().any(Option::is_some) {
-            self.heixiu(&pose.heixiu, dpr);
+            self.heixiu(&pose.heixiu, false, dpr);
         }
         if pose.pads {
             self.paw_pads(&j, dpr);
@@ -521,7 +567,7 @@ impl Renderer {
 
         // 3. 五官随头部局部坐标转动，背向相机或被前景挡住时不可见。
         self.face(&j, &pose.face, pose.shape[10], pose.pupil, pose.xiaohei_mood);
-        self.effects(&j, &pose.face, pose.face[14]);
+        self.effects(&j, &pose.face, pose.face[14], pose.night_moon, dpr);
         if let Some(prop) = pose.prop {
             self.prop(&j, prop, dpr);
         }
@@ -543,11 +589,32 @@ impl Renderer {
         if let Some((phase, alpha)) = pose.shake_lines {
             self.shake_lines(j[4], phase, alpha, dpr);
         }
-        if let Some((alpha, side)) = pose.question {
-            self.question_mark(j[4], alpha, side, pose.face[14], dpr);
+        let meow_showing = pose.face[12] > 0.1;
+        let meow_side = if j[9].0 >= 0. { 1.0_f32 } else { -1.0_f32 };
+        let chime_side = if meow_showing { -meow_side } else { 1.0 };
+        let tea_side = if meow_showing {
+            -meow_side
+        } else if pose.hour_chime.is_some() {
+            -chime_side
+        } else {
+            1.0
+        };
+        if let Some((alpha, side)) = pose.question
+            && !meow_showing
+            && pose.notify_alert.is_none()
+        {
+            self.question_mark(&j, alpha, side, pose.face[14], dpr);
         }
         if let Some((alpha, steam_phase)) = pose.break_tea {
-            self.break_tea(j[4], alpha, steam_phase, dpr);
+            self.break_tea(&j, alpha, steam_phase, tea_side, dpr);
+        }
+        if let Some((alpha, phase)) = pose.notify_alert
+            && !meow_showing
+        {
+            self.notify_alert(&j, alpha, phase, dpr);
+        }
+        if let Some((alpha, phase, hour)) = pose.hour_chime {
+            self.hour_chime(&j, alpha, phase, hour, chime_side, dpr);
         }
         if pose.face[12] > 0.1 {
             self.meow(
@@ -562,8 +629,13 @@ impl Renderer {
         // 4. 只淡化猫和特效，指针和毛线球独立绘制，保留操作目标的对比度。
         if self.opacity < 0.998 {
             let alpha = (self.opacity * 256.).round() as u16;
-            for c in self.image.data_mut() {
-                *c = ((*c as u16 * alpha + 128) >> 8) as u8;
+            for px in self.image.data_mut().chunks_exact_mut(4) {
+                if px[3] == 0 {
+                    continue;
+                }
+                for c in px {
+                    *c = ((*c as u16 * alpha + 128) >> 8) as u8;
+                }
             }
         }
         &self.image
@@ -576,7 +648,10 @@ impl Renderer {
 
     fn fill(&mut self, path: PathBuilder, color: u32, opacity: f32) {
         let Some(path) = path.finish() else { return };
-        let mut paint = Paint::default();
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
         paint.set_color_rgba8(
             (color >> 16) as u8,
             (color >> 8) as u8,
@@ -605,7 +680,10 @@ impl Renderer {
             path.close()
         }
         let Some(path) = path.finish() else { return };
-        let mut paint = Paint::default();
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
         paint.set_color_rgba8(
             (color >> 16) as u8,
             (color >> 8) as u8,
@@ -613,7 +691,10 @@ impl Renderer {
             (opacity * 255.) as u8,
         );
         if closed && self.orange && color == 0xfff3d6 {
-            let mut fill = Paint::default();
+            let mut fill = Paint {
+                anti_alias: true,
+                ..Paint::default()
+            };
             fill.set_color_rgba8(29, 13, 4, (opacity * 255.) as u8);
             self.image
                 .fill_path(&path, &fill, FillRule::Winding, Transform::identity(), None);
@@ -662,6 +743,7 @@ impl Renderer {
         let base = 13.6 * (1. - (neck / 36.6).powi(2)).sqrt() + 1.2;
         let boil = (clock * 7.).floor() % 3. * 31.;
         let ink = 0x050505;
+        let accent = if self.xiaohei { 0x2fb86f } else { ink };
         let at = |x: f32, y: f32| Point(cx + x * s, cy + y * s, 0.);
         for (x, y, w, h, width) in [
             (neck + slope * 0.35, base + 4.6, 3.9, 3., 1.7),
@@ -688,7 +770,7 @@ impl Renderer {
                 p
             });
             path.close();
-            self.fill(path, 0xffffff, 1.);
+            self.fill(path, 0xfefefd, 1.);
             self.line(&pts, ink, width * s, true);
         }
         // 2. 以原版手写字形为中心线，按发声时钟每秒切换七次笔画扰动。
@@ -714,7 +796,8 @@ impl Renderer {
                 path[n] = at(offset + x * cs - y * sn, dy + x * sn + y * cs);
             }
             let weight = (2.45 + 0.35 * noise((index * 3 + stroke) as f32)) * s;
-            self.line(&path[..points.len()], ink, weight, index == 2);
+            let color = if index == 4 { accent } else { ink };
+            self.line(&path[..points.len()], color, weight, index == 2);
         };
         letter(
             0,
@@ -776,7 +859,7 @@ impl Renderer {
         for i in [0., 1.] {
             let x = side * (44. + i * 8.);
             let y = 5. - i * 10. - (TAU * clock + i * 2.).sin() * 2.;
-            for (color, width) in [(WHITE, 5.), (ink, 2.2)] {
+            for (color, width) in [(WHITE, 5.), (accent, 2.2)] {
                 self.line(
                     &[at(x, y), at(x + 1., y - 9.), at(x + 5., y - 7.)],
                     color,
@@ -794,11 +877,18 @@ impl Renderer {
     }
 
     /// 睡眠、摇晃和拍击的特效锚定在当前头部或前掌。
-    fn effects(&mut self, j: &[Point; 43], f: &[f32; 16], phase: f32) {
+    fn effects(&mut self, j: &[Point; 43], f: &[f32; 16], phase: f32, night_moon: bool, dpr: f32) {
         let s = self.scale;
         let h = j[4];
         let point = |x: f32, y: f32| Point(h.0 + x * s, h.1 + y * s, 0.);
         if f[5] > 0.01 {
+            let ink = if self.xiaohei {
+                0x1f5c42
+            } else if night_moon {
+                0x465278
+            } else {
+                0x32363d
+            };
             for k in 0..3 {
                 let t = (phase + k as f32 / 3.).rem_euclid(1.);
                 let alpha = smooth(t, 0., 0.18) * (1. - smooth(t, 0.72, 1.)) * f[5];
@@ -816,8 +906,10 @@ impl Renderer {
                     )
                 });
                 let width = 1.5 + 0.7 * t;
-                self.stroke(&p, WHITE, s * (width + 2.6), false, alpha);
-                self.stroke(&p, 0x3a3a3a, s * width, false, alpha);
+                let core_w = (s * width).max(1.15 * dpr);
+                let halo_w = (s * (width + 2.6)).max(core_w + 1.8 * dpr);
+                self.stroke(&p, WHITE, halo_w, false, alpha);
+                self.stroke(&p, ink, core_w, false, alpha);
             }
         }
         let both = f[8] > 0.01 && f[9] > 0.01;
@@ -1483,6 +1575,45 @@ impl Renderer {
                     .fill_path(&puff, &paint, FillRule::Winding, Transform::identity(), None);
             }
         }
+        // 全速奔跑时在后脚两侧掠过两条极克制的贴地气流丝，停步即收。
+        if intensity > 0.72 {
+            let wa = ((intensity - 0.72) / 0.28).clamp(0., 1.) * 0.34;
+            let wisp_stroke = Stroke {
+                width: (1.15 * dpr).max(0.8),
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Stroke::default()
+            };
+            let wisp_rgb = if self.xiaohei {
+                (176u8, 248u8, 208u8)
+            } else {
+                (248, 248, 244)
+            };
+            let pad = 6.0 * dpr;
+            for (k, lat) in [-11.0_f32, 11.0_f32].into_iter().enumerate() {
+                let shift = ((flow * 1.8 + k as f32 * 0.45).fract()) * 14.0 * s;
+                let nx = -fwd_y;
+                let ny = fwd_x;
+                let p0x = (base_x + nx * lat * s - fwd_x * shift).clamp(pad, (n - pad).max(pad));
+                let p0y = (base_y + ny * lat * s * SIN - fwd_y * shift - 4.0 * s)
+                    .clamp(pad, (n - pad).max(pad));
+                let p1x = (p0x - fwd_x * 16.0 * s).clamp(pad, (n - pad).max(pad));
+                let p1y = (p0y - fwd_y * 10.0 * s).clamp(pad, (n - pad).max(pad));
+                let mut wisp = PathBuilder::new();
+                wisp.move_to(p0x, p0y);
+                wisp.line_to(p1x, p1y);
+                if let Some(wp) = wisp.finish() {
+                    paint.set_color_rgba8(
+                        wisp_rgb.0,
+                        wisp_rgb.1,
+                        wisp_rgb.2,
+                        (wa * 255.).round() as u8,
+                    );
+                    self.image
+                        .stroke_path(&wp, &paint, &wisp_stroke, Transform::identity(), None);
+                }
+            }
+        }
     }
 
     /// 滚轮刨坑期间在猫正前方地面绘制土坑，并随速度向外抛射土块、灰尘团与暖金小星子。
@@ -1944,20 +2075,27 @@ impl Renderer {
         }
     }
 
-    /// 深夜睡眠时在猫头斜上方绘制一枚轻柔漂浮的迷你暖金弯月。
+    /// 深夜睡眠时在猫头斜上方绘制一枚带微光晕与闪烁星点的迷你暖金弯月。
     /// @param head 头部中心画布坐标
     /// @param phase 睡眠特效循环相位
     /// @param dpr 设备像素比
     fn night_moon(&mut self, head: Point, phase: f32, dpr: f32) {
         let s = self.scale;
+        let n = self.image.width() as f32;
+        let r = (7.2 * s).max(4.6 * dpr);
+        let pad = r * 1.6 + 3.5 * dpr;
         let bob = (phase * TAU).sin() * 2.5 * s;
-        let cx = head.0 - 20.0 * s;
-        let cy = head.1 - 30.0 * s + bob;
-        let r = (7.2 * s).max(4.0);
+        let cx = (head.0 - 20.0 * s).clamp(pad, (n - pad).max(pad));
+        let cy = (head.1 - 30.0 * s + bob).clamp(pad, (n - pad).max(pad));
         let mut paint = Paint {
             anti_alias: true,
             ..Paint::default()
         };
+        if let Some(glow) = PathBuilder::from_circle(cx, cy, r * 1.45) {
+            paint.set_color_rgba8(255, 232, 148, 52);
+            self.image
+                .fill_path(&glow, &paint, FillRule::Winding, Transform::identity(), None);
+        }
         let Some(outer) = PathBuilder::from_circle(cx, cy, r) else {
             return;
         };
@@ -1987,6 +2125,15 @@ impl Renderer {
                 None,
             );
         }
+        // 弯月右上角一颗轻柔闪烁的小星点。
+        let twinkle = 0.55 + 0.45 * (phase * TAU * 1.5).sin().abs();
+        let sx = (cx + r * 1.35).clamp(4.0 * dpr, (n - 4.0 * dpr).max(4.0 * dpr));
+        let sy = (cy - r * 0.75).clamp(4.0 * dpr, (n - 4.0 * dpr).max(4.0 * dpr));
+        if let Some(star) = PathBuilder::from_circle(sx, sy, (1.45 * dpr) * twinkle) {
+            paint.set_color_rgba8(255, 244, 186, (220. * twinkle).round() as u8);
+            self.image
+                .fill_path(&star, &paint, FillRule::Winding, Transform::identity(), None);
+        }
     }
 
     /// 波浪抖毛期间在头侧绘制随相位闪动的双侧抖动弧线。
@@ -1999,9 +2146,11 @@ impl Renderer {
             return;
         }
         let s = self.scale;
+        let n = self.image.width() as f32;
+        let pad = 6.0 * dpr;
         let pulse = 0.55 + 0.45 * (phase * 14.0 * TAU).sin().abs();
         let a = alpha * pulse;
-        let stroke_w = (1.8 * s).max(1.1);
+        let stroke_w = (1.8 * s).max(1.2 * dpr);
         let mut paint = Paint {
             anti_alias: true,
             ..Paint::default()
@@ -2011,20 +2160,33 @@ impl Renderer {
             line_join: LineJoin::Round,
             ..Stroke::default()
         };
+        let core_rgb = if self.xiaohei {
+            (126u8, 240u8, 176u8)
+        } else {
+            (255, 224, 118)
+        };
         for side in [-1.0_f32, 1.0_f32] {
             for offset in [0.0_f32, 6.5_f32] {
-                let x = head.0 + side * (25.0 + offset) * s;
-                let y = head.1 - 4.0 * s;
+                let x = (head.0 + side * (25.0 + offset) * s).clamp(pad, (n - pad).max(pad));
+                let y = (head.1 - 4.0 * s).clamp(pad + 9.0 * s, (n - pad - 9.0 * s).max(pad));
                 let mut arc = PathBuilder::new();
-                arc.move_to(x - side * 2.5 * s, y - 9.0 * s);
-                arc.quad_to(x + side * 4.5 * s, y, x - side * 2.5 * s, y + 9.0 * s);
+                arc.move_to(
+                    (x - side * 2.5 * s).clamp(pad, (n - pad).max(pad)),
+                    (y - 9.0 * s).clamp(pad, (n - pad).max(pad)),
+                );
+                arc.quad_to(
+                    (x + side * 4.5 * s).clamp(pad, (n - pad).max(pad)),
+                    y,
+                    (x - side * 2.5 * s).clamp(pad, (n - pad).max(pad)),
+                    (y + 9.0 * s).clamp(pad, (n - pad).max(pad)),
+                );
                 if let Some(path) = arc.finish() {
                     stroke.width = stroke_w + 2.4 * dpr;
                     paint.set_color_rgba8(246, 246, 243, (235. * a).round() as u8);
                     self.image
                         .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
                     stroke.width = stroke_w;
-                    paint.set_color_rgba8(255, 224, 118, (255. * a).round() as u8);
+                    paint.set_color_rgba8(core_rgb.0, core_rgb.1, core_rgb.2, (255. * a).round() as u8);
                     self.image
                         .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
                 }
@@ -2032,21 +2194,30 @@ impl Renderer {
         }
     }
 
-    /// 切换特殊形态歪头观望时在头顶轻柔浮现一枚白边暖金小问号，位置跟随偏头方向。
-    /// @param head 头部中心画布坐标
+    /// 切换特殊形态歪头观望时在头顶轻柔浮现一枚白边小问号，锚定在耳尖上方避免与耳朵重合。
+    /// @param j 画布上的 43 个关节
     /// @param alpha 整体透明度（0..=1）
     /// @param side 偏头方向（-1 左，+1 右）
     /// @param phase 浮动相位
     /// @param dpr 设备像素比
-    fn question_mark(&mut self, head: Point, alpha: f32, side: f32, phase: f32, dpr: f32) {
+    fn question_mark(&mut self, j: &[Point; 43], alpha: f32, side: f32, phase: f32, dpr: f32) {
         if alpha <= 0.02 {
             return;
         }
         let s = self.scale;
+        let n = self.image.width() as f32;
+        let head = j[4];
+        let ear_top = j[5].1.min(j[6].1).min(head.1 - 24.0 * s);
         let bob = (phase * TAU).sin() * 2.4 * s;
-        let cx = head.0 + side * 18.0 * s;
-        let cy = head.1 - 36.0 * s + bob;
-        let u = (1.0 * s).max(0.6);
+        let u = (1.0 * s).max(0.65 * dpr);
+        let pad = 12.0 * u + 3.0 * dpr;
+        let cx = (head.0 + side * (18.0 * s + 5.0 * dpr)).clamp(pad, (n - pad).max(pad));
+        let cy = (ear_top - (8.5 * u + 6.5 * dpr) + bob).clamp(pad, (n - pad).max(pad));
+        let core_rgb = if self.xiaohei {
+            (126u8, 240u8, 176u8)
+        } else {
+            (255, 214, 78)
+        };
         let mut q = PathBuilder::new();
         q.move_to(cx - 4.5 * u, cy - 4.5 * u);
         q.quad_to(cx - 4.5 * u, cy - 10.5 * u, cx + 0.5 * u, cy - 10.5 * u);
@@ -2067,12 +2238,12 @@ impl Renderer {
             paint.set_color_rgba8(246, 246, 243, (240. * alpha).round() as u8);
             self.image
                 .stroke_path(&stem, &paint, &stroke, Transform::identity(), None);
-            stroke.width = (2.6 * u).max(1.5);
-            paint.set_color_rgba8(255, 214, 78, (255. * alpha).round() as u8);
+            stroke.width = (2.6 * u).max(1.6 * dpr);
+            paint.set_color_rgba8(core_rgb.0, core_rgb.1, core_rgb.2, (255. * alpha).round() as u8);
             self.image
                 .stroke_path(&stem, &paint, &stroke, Transform::identity(), None);
         }
-        let dot_r = (1.8 * u).max(1.2);
+        let dot_r = (1.8 * u).max(1.3 * dpr);
         if let Some(halo) = PathBuilder::from_circle(cx + 0.5 * u, cy + 7.2 * u, dot_r + 1.4 * dpr)
         {
             paint.set_color_rgba8(246, 246, 243, (240. * alpha).round() as u8);
@@ -2080,7 +2251,7 @@ impl Renderer {
                 .fill_path(&halo, &paint, FillRule::Winding, Transform::identity(), None);
         }
         if let Some(dot) = PathBuilder::from_circle(cx + 0.5 * u, cy + 7.2 * u, dot_r) {
-            paint.set_color_rgba8(255, 214, 78, (255. * alpha).round() as u8);
+            paint.set_color_rgba8(core_rgb.0, core_rgb.1, core_rgb.2, (255. * alpha).round() as u8);
             self.image
                 .fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
         }
@@ -2245,22 +2416,192 @@ impl Renderer {
         }
     }
 
-    /// 久坐温柔提醒时在猫头斜上方绘制一枚轻柔漂浮的迷你茶杯气泡与热气。
-    /// @param head 头部中心画布坐标
+    /// 桌面通知到达瞬间在耳尖斜上方绘制白边弹性感叹号，避开耳朵与额头。
+    /// @param j 画布上的 43 个关节
     /// @param alpha 整体透明度（0..=1）
-    /// @param phase 热气飘升时钟（秒）
+    /// @param phase 动画进度（0..=1）
     /// @param dpr 设备像素比
-    fn break_tea(&mut self, head: Point, alpha: f32, phase: f32, dpr: f32) {
+    fn notify_alert(&mut self, j: &[Point; 43], alpha: f32, phase: f32, dpr: f32) {
         if alpha <= 0.02 {
             return;
         }
         let s = self.scale;
         let n = self.image.width() as f32;
+        let head = j[4];
+        let ear_top = j[5].1.min(j[6].1).min(head.1 - 24.0 * s);
+        let side = if j[9].0 >= 0. { 1.0_f32 } else { -1.0_f32 };
+        let pop = 0.78 + 0.28 * (std::f32::consts::FRAC_PI_2 * (phase / 0.22).min(1.)).sin();
+        let u = (1.0 * s).max(0.68 * dpr) * pop;
+        let pad = 12.0 * u + 3.0 * dpr;
+        let cx = (head.0 + side * (12.0 * s + 6.0 * dpr)).clamp(pad, (n - pad).max(pad));
+        let cy = (ear_top - (7.5 * u + 7.5 * dpr)).clamp(pad, (n - pad).max(pad));
+        let core_rgb = if self.xiaohei {
+            (126u8, 240u8, 176u8)
+        } else {
+            (255, 206, 66)
+        };
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
+        let mut stroke = Stroke {
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        let mut bar = PathBuilder::new();
+        bar.move_to(cx, cy - 8.5 * u);
+        bar.line_to(cx, cy + 1.5 * u);
+        if let Some(bp) = bar.finish() {
+            stroke.width = 2.8 * u + 3.0 * dpr;
+            paint.set_color_rgba8(246, 246, 243, (245. * alpha).round() as u8);
+            self.image
+                .stroke_path(&bp, &paint, &stroke, Transform::identity(), None);
+            stroke.width = (2.8 * u).max(1.8 * dpr);
+            paint.set_color_rgba8(core_rgb.0, core_rgb.1, core_rgb.2, (255. * alpha).round() as u8);
+            self.image
+                .stroke_path(&bp, &paint, &stroke, Transform::identity(), None);
+        }
+        let dot_r = (1.85 * u).max(1.35 * dpr);
+        if let Some(halo) = PathBuilder::from_circle(cx, cy + 6.2 * u, dot_r + 1.5 * dpr) {
+            paint.set_color_rgba8(246, 246, 243, (245. * alpha).round() as u8);
+            self.image
+                .fill_path(&halo, &paint, FillRule::Winding, Transform::identity(), None);
+        }
+        if let Some(dot) = PathBuilder::from_circle(cx, cy + 6.2 * u, dot_r) {
+            paint.set_color_rgba8(core_rgb.0, core_rgb.1, core_rgb.2, (255. * alpha).round() as u8);
+            self.image
+                .fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
+        }
+    }
+
+    /// 整点轻报时在耳尖斜上方绘制一枚指向当前整点的极简小圆钟气泡。
+    /// @param j 画布上的 43 个关节
+    /// @param alpha 整体透明度（0..=1）
+    /// @param phase 动画进度（0..=1）
+    /// @param hour 当前整点（1..=12）
+    /// @param side 水平偏移方向（-1 左，+1 右），用于避让 MEOW 气泡
+    /// @param dpr 设备像素比
+    fn hour_chime(
+        &mut self,
+        j: &[Point; 43],
+        alpha: f32,
+        phase: f32,
+        hour: u8,
+        side: f32,
+        dpr: f32,
+    ) {
+        if alpha <= 0.02 {
+            return;
+        }
+        let s = self.scale;
+        let n = self.image.width() as f32;
+        let head = j[4];
+        let ear_top = j[5].1.min(j[6].1).min(head.1 - 24.0 * s);
+        let r = (11.5 * s).max(7.8 * dpr);
+        let pad = r + 4.5 * dpr;
+        let bob = (phase * TAU).sin() * 2.2 * s;
+        let cx = (head.0 + side * (24.0 * s + 6.0 * dpr)).clamp(pad, (n - pad).max(pad));
+        let cy = (ear_top - r - 6.0 * dpr + bob).clamp(pad, (n - pad).max(pad));
+        let rim_rgb = if self.xiaohei {
+            (47u8, 184u8, 111u8)
+        } else {
+            (72, 64, 54)
+        };
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
+        let mut stroke = Stroke {
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        if let Some(halo) = PathBuilder::from_circle(cx, cy, r + 2.0 * dpr) {
+            paint.set_color_rgba8(246, 246, 243, (245. * alpha).round() as u8);
+            self.image
+                .fill_path(&halo, &paint, FillRule::Winding, Transform::identity(), None);
+        }
+        if let Some(dial) = PathBuilder::from_circle(cx, cy, r) {
+            paint.set_color_rgba8(0xfd, 0xfa, 0xf0, (250. * alpha).round() as u8);
+            self.image
+                .fill_path(&dial, &paint, FillRule::Winding, Transform::identity(), None);
+            stroke.width = (1.5 * dpr).max(1.0);
+            paint.set_color_rgba8(rim_rgb.0, rim_rgb.1, rim_rgb.2, (245. * alpha).round() as u8);
+            self.image
+                .stroke_path(&dial, &paint, &stroke, Transform::identity(), None);
+        }
+        // 四个整点刻度（12/3/6/9）。
+        stroke.width = (1.0 * dpr).max(0.75);
+        for i in 0..4 {
+            let a = i as f32 * std::f32::consts::FRAC_PI_2;
+            let (sa, ca) = a.sin_cos();
+            let mut tk = PathBuilder::new();
+            tk.move_to(cx + ca * r * 0.68, cy + sa * r * 0.68);
+            tk.line_to(cx + ca * r * 0.84, cy + sa * r * 0.84);
+            if let Some(tp) = tk.finish() {
+                paint.set_color_rgba8(120, 114, 102, (200. * alpha).round() as u8);
+                self.image
+                    .stroke_path(&tp, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        // 分针指 12，时针指当前整点。
+        let mut hands = PathBuilder::new();
+        hands.move_to(cx, cy);
+        hands.line_to(cx, cy - r * 0.60);
+        let h_ang = (hour as f32 / 12.0) * TAU - std::f32::consts::FRAC_PI_2;
+        hands.move_to(cx, cy);
+        hands.line_to(cx + h_ang.cos() * r * 0.44, cy + h_ang.sin() * r * 0.44);
+        if let Some(hp) = hands.finish() {
+            stroke.width = (1.55 * dpr).max(1.05);
+            paint.set_color_rgba8(48, 44, 40, (255. * alpha).round() as u8);
+            self.image
+                .stroke_path(&hp, &paint, &stroke, Transform::identity(), None);
+        }
+        if let Some(pin) = PathBuilder::from_circle(cx, cy, (1.25 * dpr).max(0.85)) {
+            paint.set_color_rgba8(rim_rgb.0, rim_rgb.1, rim_rgb.2, (255. * alpha).round() as u8);
+            self.image
+                .fill_path(&pin, &paint, FillRule::Winding, Transform::identity(), None);
+        }
+        // 前半段在表盘左上/右上加两道轻震铃弧。
+        if phase < 0.55 {
+            let ring_a = alpha * (1. - phase / 0.55);
+            let ring_r = r + 3.0 * dpr;
+            stroke.width = (1.2 * dpr).max(0.85);
+            for side in [-1.0_f32, 1.0_f32] {
+                let bx = (cx + side * ring_r * 0.78).clamp(3. * dpr, (n - 3. * dpr).max(3. * dpr));
+                let by = (cy - ring_r * 0.78).clamp(3. * dpr, (n - 3. * dpr).max(3. * dpr));
+                let mut arc = PathBuilder::new();
+                arc.move_to(bx - side * 1.4 * dpr, by + 2.0 * dpr);
+                arc.quad_to(bx, by - 1.2 * dpr, bx + side * 2.0 * dpr, by + 0.8 * dpr);
+                if let Some(ap) = arc.finish() {
+                    paint.set_color_rgba8(rim_rgb.0, rim_rgb.1, rim_rgb.2, (215. * ring_a).round() as u8);
+                    self.image
+                        .stroke_path(&ap, &paint, &stroke, Transform::identity(), None);
+                }
+            }
+        }
+    }
+
+    /// 久坐温柔提醒时在猫头斜上方绘制一枚轻柔漂浮的迷你茶杯气泡与热气。
+    /// @param j 画布上的 43 个关节
+    /// @param alpha 整体透明度（0..=1）
+    /// @param phase 热气飘升时钟（秒）
+    /// @param side 水平偏移方向（-1 左，+1 右），用于避让 MEOW / 整点小圆钟
+    /// @param dpr 设备像素比
+    fn break_tea(&mut self, j: &[Point; 43], alpha: f32, phase: f32, side: f32, dpr: f32) {
+        if alpha <= 0.02 {
+            return;
+        }
+        let s = self.scale;
+        let n = self.image.width() as f32;
+        let head = j[4];
+        let ear_top = j[5].1.min(j[6].1).min(head.1 - 24.0 * s);
         let r = (13.0 * s).max(8.5);
         let pad = r + 3.0 * dpr;
         let bob = (phase * 2.2).sin() * 2.2 * s;
-        let cx = (head.0 + 22.0 * s).clamp(pad, (n - pad).max(pad));
-        let cy = (head.1 - 38.0 * s + bob).clamp(pad, (n - pad).max(pad));
+        let cx = (head.0 + side * (22.0 * s + 6.0 * dpr)).clamp(pad, (n - pad).max(pad));
+        let cy = (ear_top - r - 5.0 * dpr + bob).clamp(pad, (n - pad).max(pad));
         let mut paint = Paint {
             anti_alias: true,
             ..Paint::default()
@@ -2338,7 +2679,7 @@ impl Renderer {
         let nose = j[4].along(j[9], 18.0).along(j[8], -2.0);
         let cx = nose.0.clamp(pad, (n - pad).max(pad));
         let cy = nose.1.clamp(pad, (n - pad).max(pad));
-        let r = ((2.2 + 5.8 * size) * s).max(1.8);
+        let r = ((2.2 + 5.8 * size) * s).max(2.2 * dpr);
         let mut paint = Paint {
             anti_alias: true,
             ..Paint::default()
@@ -2366,6 +2707,20 @@ impl Renderer {
                 self.image
                     .fill_path(&hl, &paint, FillRule::Winding, Transform::identity(), None);
             }
+            // 右下角柔和内反光弧，增强立体气泡通透感。
+            let mut refl = PathBuilder::new();
+            refl.move_to(cx + r * 0.10, cy + r * 0.62);
+            refl.quad_to(cx + r * 0.55, cy + r * 0.55, cx + r * 0.62, cy + r * 0.12);
+            if let Some(rp) = refl.finish() {
+                let refl_stroke = Stroke {
+                    width: (0.9 * dpr).max(0.65),
+                    line_cap: LineCap::Round,
+                    ..Stroke::default()
+                };
+                paint.set_color_rgba8(255, 255, 255, 145);
+                self.image
+                    .stroke_path(&rp, &paint, &refl_stroke, Transform::identity(), None);
+            }
         } else {
             let fade = (1. - pop).clamp(0., 1.);
             let ring_r = r * (1.0 + 1.5 * pop);
@@ -2380,7 +2735,7 @@ impl Renderer {
                 let dx = (cx + ang.cos() * dist).clamp(4. * dpr, (n - 4. * dpr).max(4. * dpr));
                 let dy = (cy + ang.sin() * dist - 4. * pop * s)
                     .clamp(4. * dpr, (n - 4. * dpr).max(4. * dpr));
-                if let Some(drop) = PathBuilder::from_circle(dx, dy, (1.7 * s * fade).max(0.8)) {
+                if let Some(drop) = PathBuilder::from_circle(dx, dy, (1.7 * s * fade).max(1.0 * dpr)) {
                     paint.set_color_rgba8(180, 226, 255, (235. * fade).round() as u8);
                     self.image.fill_path(
                         &drop,
@@ -2477,9 +2832,10 @@ impl Renderer {
     }
 
     /// 绘制青耳小黑从尾巴尖分裂出的无五官小黑团“嘿咻”。
-    /// @param blobs 最多两颗嘿咻：(dx, dy, squash, alpha)
+    /// @param blobs 最多两颗嘿咻：(dx, dy, squash, alpha, behind)
+    /// @param behind_pass 为真时仅绘制绕到猫身后的后层嘿咻，为假时绘制前层
     /// @param dpr 设备像素比
-    fn heixiu(&mut self, blobs: &[Option<(f32, f32, f32, f32)>; 2], dpr: f32) {
+    fn heixiu(&mut self, blobs: &[Option<Heixiu>; 2], behind_pass: bool, dpr: f32) {
         let s = self.scale;
         let n = self.image.width() as f32;
         let pad = 12.0 * dpr;
@@ -2492,8 +2848,8 @@ impl Renderer {
             line_join: LineJoin::Round,
             ..Stroke::default()
         };
-        for &(dx, dy, squash, alpha) in blobs.iter().flatten() {
-            if alpha <= 0.02 {
+        for &(dx, dy, squash, alpha, behind) in blobs.iter().flatten() {
+            if alpha <= 0.02 || behind != behind_pass {
                 continue;
             }
             let cx = (ORIGIN.0 as f32 * dpr + dx * s).clamp(pad, (n - pad).max(pad));
@@ -2579,10 +2935,20 @@ impl Renderer {
         }
     }
 
-    /// 星星和爱心共用固定宽度白边，填色和描边同步淡出。
-    fn sticker(&mut self, path: &Path, transform: Transform, size: f32, opacity: f32) {
+    /// 星星和爱心共用固定宽度抗锯齿白边，按传入色值填充并同步淡出。
+    fn sticker(
+        &mut self,
+        path: &Path,
+        transform: Transform,
+        size: f32,
+        opacity: f32,
+        fill_color: u32,
+    ) {
         let alpha = (opacity * 255.).round() as u8;
-        let mut paint = Paint::default();
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
         paint.set_color_rgba8(246, 246, 243, alpha);
         let stroke = Stroke {
             width: 2.6 / size,
@@ -2591,27 +2957,23 @@ impl Renderer {
         };
         self.image
             .stroke_path(path, &paint, &stroke, transform, None);
-        paint.set_color_rgba8(234, 183, 60, alpha);
+        paint.set_color_rgba8(
+            (fill_color >> 16) as u8,
+            (fill_color >> 8) as u8,
+            fill_color as u8,
+            alpha,
+        );
         self.image
             .fill_path(path, &paint, FillRule::Winding, transform, None);
     }
 
     /// 五颗星绕头顶的水平圆周旋转，按相机俯角投影，近侧稍大。
     fn stars(&mut self, head: Point, amount: f32, phase: f32, behind: bool) {
-        let mut star = PathBuilder::new();
-        star.move_to(0., -1.);
-        for i in 1..10 {
-            let (sin, cos) = (TAU * i as f32 / 10.).sin_cos();
-            let r = if i % 2 == 0 { 1. } else { 0.52 };
-            star.line_to(r * sin, -r * cos);
-        }
-        star.close();
-        let star = star.finish().unwrap();
         let radius = 24. * (0.7 + 0.3 * amount);
         let mut orbit: [(f32, f32); 5] =
             std::array::from_fn(|i| (TAU * (phase + i as f32 / 5.)).sin_cos());
         orbit.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        for (sin, cos) in orbit {
+        for (idx, (sin, cos)) in orbit.into_iter().enumerate() {
             if (sin < 0.) != behind {
                 continue;
             }
@@ -2619,25 +2981,24 @@ impl Renderer {
             let y = head.1 + self.scale * (radius * sin * SIN - (40. + 3. * sin * cos) * COS);
             let size = 4.1 * (0.85 + 0.15 * sin) * (0.4 + 0.6 * amount);
             let r = size * self.scale;
+            let fill_color = if self.xiaohei && idx % 2 == 1 {
+                0x7ef0b0
+            } else {
+                0xffcf40
+            };
             self.sticker(
-                &star,
+                &STAR_PATH,
                 Transform::from_row(r, 0., 0., r, x, y),
                 size,
                 (amount * 1.5).min(1.),
+                fill_color,
             );
         }
     }
 
-    /// 三颗心交替从头部两侧上浮，沿弧线轻摇并渐隐。
+    /// 三颗珊瑚粉爱心交替从头部两侧上浮，沿弧线轻摇并渐隐。
     fn hearts(&mut self, head: Point, amount: f32, phase: f32) {
-        let mut heart = PathBuilder::new();
-        heart.move_to(0., 1.);
-        heart.cubic_to(-1.5, -0.05, -1.15, -1.15, -0.5, -1.05);
-        heart.cubic_to(-0.2, -1., 0., -0.75, 0., -0.5);
-        heart.cubic_to(0., -0.75, 0.2, -1., 0.5, -1.05);
-        heart.cubic_to(1.15, -1.15, 1.5, -0.05, 0., 1.);
-        heart.close();
-        let heart = heart.finish().unwrap();
+        let fill_color = if self.xiaohei { 0xff7fa8 } else { 0xff6e8e };
         for (i, side) in [(0., 1.), (1., -1.), (2., 1.)] {
             let t = (phase + i / 3.).rem_euclid(1.);
             let alpha = smooth(t, 0., 0.15) * (1. - smooth(t, 0.7, 1.)) * amount;
@@ -2650,21 +3011,26 @@ impl Renderer {
             let (sin, cos) = (0.16 * (8. * t + i).sin()).sin_cos();
             let r = size * self.scale;
             self.sticker(
-                &heart,
+                &HEART_PATH,
                 Transform::from_row(r * cos, r * sin, -r * sin, r * cos, x, y),
                 size,
                 alpha,
+                fill_color,
             );
         }
     }
 
-    /// 以头、胸、骨盆的横向外缘为起点，向两侧传出三道呼噜声波。
+    /// 以头、胸、骨盆的横向外缘为起点，向两侧传出三道抗锯齿呼噜声波。
     fn purr(&mut self, j: &[Point; 43], amount: f32, phase: f32) {
         let s = self.scale;
+        let dpr = self.image.width() as f32 / SIDE as f32;
         let y = j[2].mix(j[4], 0.15).1;
-        let mut paint = Paint::default();
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
         let stroke = Stroke {
-            width: 1.5 * s,
+            width: (1.5 * s).max(1.1 * dpr),
             line_cap: LineCap::Round,
             ..Stroke::default()
         };
@@ -2687,7 +3053,11 @@ impl Renderer {
                 wave.move_to(x + dx, y - dy);
                 wave.quad_to(x + 2. * side * r - dx, y, x + dx, y + dy);
             }
-            paint.set_color_rgba8(141, 141, 141, (alpha * 255.).round() as u8);
+            if self.xiaohei {
+                paint.set_color_rgba8(126, 232, 174, (alpha * 235.).round() as u8);
+            } else {
+                paint.set_color_rgba8(148, 148, 148, (alpha * 245.).round() as u8);
+            }
             self.image.stroke_path(
                 &wave.finish().unwrap(),
                 &paint,
@@ -2997,6 +3367,54 @@ mod tests {
         air_pose.shape[2] = 24.0;
         let air_img = renderer.draw(&air_pose, 1.16, false, 0., (400., 400., 800.));
         assert_ne!(base.data(), air_img.data());
+        // 桌面通知感叹号与整点小圆钟在 0.55 / 0.78 / 1.16 缩放下均产出合法画布内像素，
+        // 且小尺寸下感叹号位于猫耳尖上方不重合。
+        for sc in [0.55, 0.78, 1.16] {
+            let base_sc = renderer
+                .draw(&base_pose, sc, false, 0., (400., 400., 800.))
+                .data()
+                .to_vec();
+            let ear_top_y = (ORIGIN.1 as f32
+                + base_pose.joints[5]
+                    .1
+                    .min(base_pose.joints[6].1)
+                    .min(base_pose.joints[4].1 - 24.0)
+                    * sc as f32) as usize;
+            for (alert, chime) in [
+                (Some((0.95, 0.2)), None),
+                (None, Some((0.95, 0.25, 3))),
+            ] {
+                let mut ep = base_pose;
+                ep.notify_alert = alert;
+                ep.hour_chime = chime;
+                let ei = renderer.draw(&ep, sc, false, 0., (400., 400., 800.));
+                let mut max_diff_y = 0usize;
+                let mut diff_count = 0usize;
+                for (i, px) in ei.pixels().iter().enumerate() {
+                    assert!(
+                        px.red() <= px.alpha()
+                            && px.green() <= px.alpha()
+                            && px.blue() <= px.alpha()
+                    );
+                    if px.alpha() > 0 {
+                        let (x, y) = (i % SIDE as usize, i / SIDE as usize);
+                        assert!((1..255).contains(&x) && (1..255).contains(&y));
+                    }
+                    let base_off = i * 4;
+                    if ei.data()[base_off..base_off + 4] != base_sc[base_off..base_off + 4] {
+                        diff_count += 1;
+                        max_diff_y = max_diff_y.max(i / SIDE as usize);
+                    }
+                }
+                assert!(diff_count > 0, "effect should render visible pixels at scale={sc}");
+                if alert.is_some() {
+                    assert!(
+                        max_diff_y < ear_top_y,
+                        "notify_alert must stay above ear tips at scale={sc}: max_diff_y={max_diff_y} ear_top_y={ear_top_y}"
+                    );
+                }
+            }
+        }
         // 深睡小鼻涕泡与猛醒破裂水珠均在画布内产出合法预乘像素。
         for bubble in [(0.8, 0.0), (0.8, 0.45)] {
             let mut bp = Clip::Sleep.sample(0.2).project(0.);
@@ -3028,8 +3446,8 @@ mod tests {
         let mut xh_frame = frame;
         xh_frame.tail_scale = 1.38;
         let mut xh_pose = xh_frame.solve().project(0.);
-        xh_pose.heixiu[0] = Some((-36., 2., 1.05, 1.0));
-        xh_pose.heixiu[1] = Some((38., -4., 0.92, 0.9));
+        xh_pose.heixiu[0] = Some((-36., 2., 1.05, 1.0, false));
+        xh_pose.heixiu[1] = Some((38., -4., 0.92, 0.9, true));
         xh_pose.xiaohei_wings = Some((0.8, 1.0));
         let xh_img = r_xh.draw(&xh_pose, 0.78, false, 0., (400., 400., 800.));
         let xh_base = xh_img.data().to_vec();

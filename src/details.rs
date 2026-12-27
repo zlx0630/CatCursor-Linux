@@ -6,6 +6,9 @@ use crate::rig::{Clip, Frame, smooth};
 const RADAR_DUR: f32 = 0.92;
 /// 坐姿自发触发雷达耳的非等间隔等待秒数。
 const RADAR_GAPS: [f32; 4] = [5.4, 7.8, 6.2, 8.6];
+/// 猫式“慢眨眼（Cat Kiss）”持续时间与坐姿自发等待间隔（秒）。
+const SLOW_BLINK_DUR: f32 = 0.86;
+const SLOW_BLINK_GAPS: [f32; 4] = [6.8, 10.2, 8.4, 11.6];
 
 #[derive(Default)]
 pub struct Details {
@@ -19,6 +22,13 @@ pub struct Details {
     blink_count: u8,
     /// 下一次是否紧跟一次短间隔双连眨。
     double_blink: bool,
+    /// 慢眨眼（Cat Kiss）已播秒数、静坐累计等待与间隔轮换索引。
+    slow_blink: Option<f32>,
+    slow_blink_wait: f32,
+    slow_blink_next: usize,
+    /// 统一呼吸相位（弧度）与奔跑后喘气加深权重（0..=1）。
+    breath_phase: f32,
+    breath_boost: f32,
     /// 目标运动引起的兴奋程度。
     /// 范围 0 到 1，越大瞳孔越圆。
     alert: f32,
@@ -51,6 +61,28 @@ impl Details {
         self.radar.is_some()
     }
 
+    /// 设置奔跑急停后的喘息加深权重（0..=1）。
+    /// @param boost 喘气加深权重
+    pub fn set_breath_boost(&mut self, boost: f32) {
+        self.breath_boost = boost.clamp(0., 1.);
+    }
+
+    /// 触发一次猫式“慢眨眼（Cat Kiss）”，若已在播放则忽略。
+    pub fn trigger_slow_blink(&mut self) {
+        if self.slow_blink.is_none() {
+            self.slow_blink = Some(0.);
+            self.slow_blink_wait = 0.;
+            self.blink = 0.;
+            self.double_blink = false;
+            self.slow_blink_next = self.slow_blink_next.wrapping_add(1);
+        }
+    }
+
+    /// @return 猫式慢眨眼是否正在播放中
+    pub fn slow_blink_active(&self) -> bool {
+        self.slow_blink.is_some()
+    }
+
     /// 仅对当前绘制帧追加细节，保留特殊动作自带的表情。
     /// @param p 完成躯干和落爪修正的局部姿态
     /// @param chase 本帧追赶状态
@@ -72,28 +104,57 @@ impl Details {
         self.alert += (target - self.alert) * (1. - (-dt / tau).exp());
         p.pupil = p.pupil.max(0.15 + 0.85 * self.alert);
 
-        // 2. 走跑时补充非等间隔快闭慢开眨眼（偶尔双连眨），避开基础动作已有的闭眼帧。
-        const BLINK_GAPS: [f32; 6] = [2.35, 3.65, 2.15, 4.25, 2.85, 3.35];
-        if p.face[0] < 0.85 || p.face[1] > 0.1 {
-            self.blink = 0.;
-            self.double_blink = false;
-        } else {
-            self.blink += dt;
-            let gap = if self.double_blink {
-                0.18
+        // 2. 安静坐/站时偶发猫式“慢眨眼（Cat Kiss）”，否则走非等间隔快闭慢开眨眼。
+        if !matches!(clip, Clip::Idle | Clip::Sit) || self.alert >= 0.18 {
+            self.slow_blink = None;
+            self.slow_blink_wait = 0.;
+        } else if self.slow_blink.is_none()
+            && self.alert < 0.08
+            && p.face[0] >= 0.85
+            && p.face[1] <= 0.1
+        {
+            self.slow_blink_wait += dt;
+            let gap = SLOW_BLINK_GAPS[self.slow_blink_next % SLOW_BLINK_GAPS.len()];
+            if self.slow_blink_wait >= gap {
+                self.trigger_slow_blink();
+            }
+        }
+        if let Some(elapsed) = &mut self.slow_blink {
+            *elapsed += dt;
+            let t = *elapsed;
+            if t >= SLOW_BLINK_DUR {
+                self.slow_blink = None;
             } else {
-                BLINK_GAPS[self.blink_count as usize % BLINK_GAPS.len()]
-            };
-            let t = self.blink - gap;
-            if t > 0. {
-                p.face[0] *= 1. - smooth(t / 0.065) * (1. - smooth((t - 0.09) / 0.135));
-                if t > 0.225 {
-                    self.blink = 0.;
-                    if self.double_blink {
-                        self.double_blink = false;
-                    } else {
-                        self.blink_count = self.blink_count.wrapping_add(1);
-                        self.double_blink = self.blink_count.is_multiple_of(3);
+                let w = smooth(t / 0.24) * (1. - smooth((t - 0.58) / 0.28));
+                p.face[0] *= 1. - 0.94 * w;
+                p.face[1] = p.face[1].max(0.78 * w);
+                p.angles.1 += 0.08 * w;
+                self.blink = 0.;
+                self.double_blink = false;
+            }
+        } else {
+            const BLINK_GAPS: [f32; 6] = [2.35, 3.65, 2.15, 4.25, 2.85, 3.35];
+            if p.face[0] < 0.85 || p.face[1] > 0.1 {
+                self.blink = 0.;
+                self.double_blink = false;
+            } else {
+                self.blink += dt;
+                let gap = if self.double_blink {
+                    0.18
+                } else {
+                    BLINK_GAPS[self.blink_count as usize % BLINK_GAPS.len()]
+                };
+                let t = self.blink - gap;
+                if t > 0. {
+                    p.face[0] *= 1. - smooth(t / 0.065) * (1. - smooth((t - 0.09) / 0.135));
+                    if t > 0.225 {
+                        self.blink = 0.;
+                        if self.double_blink {
+                            self.double_blink = false;
+                        } else {
+                            self.blink_count = self.blink_count.wrapping_add(1);
+                            self.double_blink = self.blink_count.is_multiple_of(3);
+                        }
                     }
                 }
             }
@@ -142,11 +203,17 @@ impl Details {
         p.tail[3] += 0.38 * phase.sin() * (1. - self.alert) - 0.78 * self.turn;
         p.tail[2] += 0.14 * (phase * 0.5).cos() * (1. - self.alert);
 
-        // 5. 静止和坐姿时叠加柔和的呼吸起伏，不影响走跑姿态。
+        // 5. 统一静止/坐姿呼吸相位（平时轻柔，刚跑完步略深略快），避免多处叠加产生拍频。
+        self.breath_phase = (self.breath_phase
+            + dt * std::f32::consts::TAU * (0.36 + 0.42 * self.breath_boost))
+            % std::f32::consts::TAU;
         if matches!(clip, Clip::Idle | Clip::Sit) {
-            let breath = (self.clock * std::f32::consts::TAU / 2.2).sin() * (1. - self.alert);
-            p.chest.1 += 1.6 * breath;
-            p.head.1 += 0.9 * breath;
+            let calm = (1. - self.alert).max(0.35 * self.breath_boost);
+            let amp = 1.0 + 1.15 * self.breath_boost;
+            let breath = self.breath_phase.sin() * calm * amp;
+            p.chest.1 += 1.45 * breath;
+            p.head.1 += 0.65 * breath;
+            p.pelvis.1 += 0.30 * breath;
         }
     }
 }
@@ -241,6 +308,54 @@ mod tests {
         assert!(
             spontaneous,
             "spontaneous radar ear should trigger while sitting quietly"
+        );
+    }
+
+    #[test]
+    fn slow_blink_and_unified_breath_work() {
+        let chase = Chase::new(320., 200., 0.78);
+        let base = Clip::Sit.frame(0.2);
+        let dt = 1. / 60.;
+
+        // 1. 安静坐姿自发触发猫式慢眨眼：慢闭眼 + 弯眼笑意 + 微点头，随后自然睁开。
+        let mut details = Details::default();
+        let mut saw_slow = false;
+        let mut min_open = 1.0_f32;
+        let mut max_happy = 0.0_f32;
+        let mut max_nod = base.angles.1;
+        for _ in 0..600 {
+            let mut p = base;
+            details.apply(&mut p, &chase, Clip::Sit, dt, true);
+            if details.slow_blink_active() {
+                saw_slow = true;
+                min_open = min_open.min(p.face[0]);
+                max_happy = max_happy.max(p.face[1]);
+                max_nod = max_nod.max(p.angles.1);
+            }
+        }
+        assert!(
+            saw_slow && min_open < 0.15 && max_happy > 0.65 && max_nod > base.angles.1,
+            "expected spontaneous slow blink: saw={saw_slow} min_open={min_open:.2} max_happy={max_happy:.2} max_nod={max_nod:.3}"
+        );
+        assert!(!details.slow_blink_active(), "slow blink should finish and settle");
+
+        // 2. 跑后喘气权重应明显加深统一呼吸的胸腔起伏幅度。
+        let mut calm_d = Details::default();
+        let mut boost_d = Details::default();
+        boost_d.set_breath_boost(1.0);
+        let mut calm_amp = 0.0_f32;
+        let mut boost_amp = 0.0_f32;
+        for _ in 0..180 {
+            let mut pc = base;
+            calm_d.apply(&mut pc, &chase, Clip::Sit, dt, true);
+            calm_amp = calm_amp.max((pc.chest.1 - base.chest.1).abs());
+            let mut pb = base;
+            boost_d.apply(&mut pb, &chase, Clip::Sit, dt, true);
+            boost_amp = boost_amp.max((pb.chest.1 - base.chest.1).abs());
+        }
+        assert!(
+            boost_amp > calm_amp * 1.7,
+            "boosted breath should be visibly deeper: boost={boost_amp:.2} calm={calm_amp:.2}"
         );
     }
 }

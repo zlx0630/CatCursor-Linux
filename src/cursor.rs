@@ -334,6 +334,7 @@ impl Cursor {
                     self.pressed,
                     stalking,
                     affectionate,
+                    self.xiaohei,
                     self.time,
                     draw_stretch,
                     draw_angle,
@@ -400,6 +401,7 @@ fn draw_default(
     pressed: bool,
     stalking: bool,
     affectionate: bool,
+    xiaohei: bool,
     time: f32,
     stretch: f32,
     flow_angle: f32,
@@ -420,6 +422,13 @@ fn draw_default(
 
     let (core_c, ring_c) = if affectionate {
         ((240u8, 124u8, 152u8, 255u8), (240u8, 124u8, 152u8))
+    } else if xiaohei {
+        let core = if stalking {
+            (28, 28, 34, 255)
+        } else {
+            (10, 10, 14, 255)
+        };
+        (core, (106, 224, 158))
     } else if stalking {
         ((28, 28, 34, 255), (22, 22, 26))
     } else {
@@ -771,7 +780,7 @@ fn draw_pointer(pixmap: &mut Pixmap, tf: Transform, pressed: bool, click: f32, t
     }
 }
 
-/// 绘制细长双向缩放箭头。
+/// 绘制细长双向缩放箭头，中心配微圆润锚点珠保持贴纸风格统一。
 fn draw_resize(pixmap: &mut Pixmap, tf: Transform, angle: f32) {
     let tf = Transform::from_rotate_at(angle.to_degrees(), HOTSPOT, HOTSPOT).post_concat(tf);
     let span = 8.5;
@@ -786,11 +795,27 @@ fn draw_resize(pixmap: &mut Pixmap, tf: Transform, angle: f32) {
     pb.line_to(HOTSPOT + span, HOTSPOT);
     pb.line_to(HOTSPOT + span - head, HOTSPOT + head);
     if let Some(path) = pb.finish() {
-        dual_stroke(pixmap, &path, tf, 3.6, 1.7);
+        dual_stroke(pixmap, &path, tf, 4.0, 1.9);
+    }
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    if let Some(halo) = PathBuilder::from_circle(HOTSPOT, HOTSPOT, 2.65) {
+        paint.set_color_rgba8(255, 255, 255, 255);
+        pixmap.fill_path(&halo, &paint, FillRule::Winding, tf, None);
+    }
+    if let Some(core) = PathBuilder::from_circle(HOTSPOT, HOTSPOT, 1.65) {
+        paint.set_color_rgba8(24, 24, 26, 255);
+        pixmap.fill_path(&core, &paint, FillRule::Winding, tf, None);
+    }
+    if let Some(glint) = PathBuilder::from_circle(HOTSPOT - 0.45, HOTSPOT - 0.45, 0.55) {
+        paint.set_color_rgba8(255, 255, 255, 195);
+        pixmap.fill_path(&glint, &paint, FillRule::Winding, tf, None);
     }
 }
 
-/// 绘制四向移动小箭头。
+/// 绘制四向移动小箭头，中心配紧凑圆润枢纽保持系列一致性。
 fn draw_move(pixmap: &mut Pixmap, tf: Transform) {
     let span = 8.0;
     let head = 2.8;
@@ -805,7 +830,23 @@ fn draw_move(pixmap: &mut Pixmap, tf: Transform) {
         pb.line_to(ex - dx * head + dy * head, ey - dy * head - dx * head);
     }
     if let Some(path) = pb.finish() {
-        dual_stroke(pixmap, &path, tf, 3.3, 1.5);
+        dual_stroke(pixmap, &path, tf, 3.8, 1.75);
+    }
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    if let Some(halo) = PathBuilder::from_circle(HOTSPOT, HOTSPOT, 3.0) {
+        paint.set_color_rgba8(255, 255, 255, 255);
+        pixmap.fill_path(&halo, &paint, FillRule::Winding, tf, None);
+    }
+    if let Some(core) = PathBuilder::from_circle(HOTSPOT, HOTSPOT, 1.95) {
+        paint.set_color_rgba8(24, 24, 26, 255);
+        pixmap.fill_path(&core, &paint, FillRule::Winding, tf, None);
+    }
+    if let Some(glint) = PathBuilder::from_circle(HOTSPOT - 0.5, HOTSPOT - 0.5, 0.6) {
+        paint.set_color_rgba8(255, 255, 255, 195);
+        pixmap.fill_path(&glint, &paint, FillRule::Winding, tf, None);
     }
 }
 
@@ -977,10 +1018,20 @@ fn draw_not_allowed(pixmap: &mut Pixmap, tf: Transform, click: f32) {
     }
 }
 
-/// 绘制中心留空的细十字准星，确保目标像素清晰可见。
+/// 绘制中心留空的细十字准星与外圈极简光学环，不遮挡目标像素。
 fn draw_crosshair(pixmap: &mut Pixmap, tf: Transform) {
-    let inner = 1.8;
-    let outer = 7.5;
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    if let Some(ring) = PathBuilder::from_circle(HOTSPOT, HOTSPOT, 4.5) {
+        paint.set_color_rgba8(255, 255, 255, 155);
+        pixmap.stroke_path(&ring, &paint, &round_stroke(1.8), tf, None);
+        paint.set_color_rgba8(24, 24, 26, 185);
+        pixmap.stroke_path(&ring, &paint, &round_stroke(0.85), tf, None);
+    }
+    let inner = 2.2;
+    let outer = 7.8;
     let mut pb = PathBuilder::new();
     pb.move_to(HOTSPOT - outer, HOTSPOT);
     pb.line_to(HOTSPOT - inner, HOTSPOT);
@@ -991,7 +1042,7 @@ fn draw_crosshair(pixmap: &mut Pixmap, tf: Transform) {
     pb.move_to(HOTSPOT, HOTSPOT + inner);
     pb.line_to(HOTSPOT, HOTSPOT + outer);
     if let Some(path) = pb.finish() {
-        dual_stroke(pixmap, &path, tf, 3.0, 1.3);
+        dual_stroke(pixmap, &path, tf, 3.4, 1.45);
     }
 }
 

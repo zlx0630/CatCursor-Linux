@@ -8,7 +8,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use zbus::{Connection, Message, Proxy, connection::Builder};
+use zbus::{Connection, Message, MessageStream, Proxy, connection::Builder};
 
 const KWIN: &str = "org.kde.KWin";
 const EFFECT: &str = "kwin_effect_catcursor";
@@ -227,6 +227,52 @@ async fn watch_clipboard(bus: &Connection, sender: &Sender) -> Result<bool> {
     }
 }
 
+/// 仅监听桌面通知到达事件（只读消息头 interface/member，绝不读取通知正文），不可用时静默重试。
+async fn watch_notifications(sender: &Sender) -> Result<bool> {
+    let mut last_sent: Option<Instant> = None;
+    loop {
+        let subscribed = async {
+            let mon_bus = Connection::session().await?;
+            mon_bus
+                .call_method(
+                    Some("org.freedesktop.DBus"),
+                    "/org/freedesktop/DBus",
+                    Some("org.freedesktop.DBus.Monitoring"),
+                    "BecomeMonitor",
+                    &(
+                        &["type='method_call',interface='org.freedesktop.Notifications',member='Notify'"][..],
+                        0u32,
+                    ),
+                )
+                .await?;
+            let mut stream = MessageStream::from(&mon_bus);
+            while let Some(item) = stream.next().await {
+                let Ok(msg) = item else { continue };
+                let header = msg.header();
+                let is_notify = header
+                    .interface()
+                    .is_some_and(|i| i.as_str() == "org.freedesktop.Notifications")
+                    && header.member().is_some_and(|m| m.as_str() == "Notify");
+                if !is_notify {
+                    continue;
+                }
+                if last_sent.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                    last_sent = Some(Instant::now());
+                    if !sender.send(Event::Notify) {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok::<bool, zbus::Error>(false)
+        }
+        .await;
+        if matches!(subscribed, Ok(true)) {
+            return Ok(true);
+        }
+        Timer::after(Duration::from_secs(5)).await;
+    }
+}
+
 /// 先订阅再加载，避免错过插件首帧。只有持续收到坐标时才允许隐藏系统光标。
 async fn listen_once(
     stop: &Async<UnixStream>,
@@ -401,10 +447,13 @@ async fn listen_once(
             stop.readable().await?;
             Ok(true)
         },
-        // 锁屏通知优先处理，同时并行订阅剪贴板变更通知事件（不读取内容）。
+        // 锁屏通知优先处理，同时并行订阅剪贴板变更与桌面通知到达事件（均不读取内容）。
         future::or(
             watch_screen_lock(&bus, sender),
-            future::or(watch_clipboard(&bus, sender), monitor),
+            future::or(
+                watch_clipboard(&bus, sender),
+                future::or(watch_notifications(sender), monitor),
+            ),
         ),
     )
     .await;
